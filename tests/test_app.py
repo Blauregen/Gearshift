@@ -63,3 +63,19 @@ def test_without_tray_host_close_quits(qapp, monkeypatch):
     assert w.tray is None and not w.tray_action.isVisible()
     ev = QCloseEvent(); w.closeEvent(ev)
     assert ev.isAccepted() and quits == [1]
+
+
+def test_reset_device_button(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    w, _ = window(monkeypatch, tray=False)
+    client = w.store.client
+    w.open_device("c547:01")
+    w.store.edit_profile = "Counter-Strike 2"
+    assert "c547:01" in w.store.config["profiles"]["Counter-Strike 2"]["devices"]
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    w.device.reset_device()
+    assert "c547:01" in client.config["profiles"]["Counter-Strike 2"]["devices"]     # cancelled
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    w.device.reset_device()
+    assert "c547:01" not in client.config["profiles"]["Counter-Strike 2"]["devices"]
+    assert w.store.device("c547:01")["seen_buttons"] == []

@@ -91,6 +91,10 @@ class Store(QObject):
         self.config_changed.emit()
         self._save.start()
 
+    def discard_pending(self):
+        """Drop a save that hasn't gone out yet (the daemon changed the config itself)."""
+        self._save.stop()
+
     def _flush(self):
         try:
             self.client.call("set_config", config=self.config)

@@ -173,3 +173,34 @@ def test_real_g502_needs_no_spy(monkeypatch):
     assert mouse.mode == 2 and g.spy_only == []
     dm.poll_button()
     assert not mouse.spy_on
+
+
+def test_assignments_from_spy_names_move_to_evdev_names(monkeypatch):
+    """Settings made while 0.6.0-dev ran the spy on a G502 (Button 7 = SPY_7) move to G7
+    (BTN_BACK) once evdev delivers the button, instead of showing as a second row."""
+    all16 = EVDEV_FIVE + ["BTN_FORWARD", "BTN_BACK", "BTN_TASK"] + [f"BTN_0x{c:03x}" for c in range(0x118, 0x120)]
+    dm, mouse = setup(monkeypatch, evdev_names=all16)
+    dm.cfg.data["profiles"]["Desktop"]["devices"][UID] = {
+        "assignments": {"SPY_7": {"type": "mouse", "button": "BTN_LEFT"},
+                        "SPY_6": {"type": "key", "keys": ["KEY_SPACE"]},
+                        "BTN_FORWARD": {"type": "key", "keys": ["KEY_E"]}},     # already set: wins
+        "assignments_shift": {"SPY_8": {"type": "media", "key": "KEY_MUTE"}}}
+    dm.seen_buttons[UID] = ["SPY_7", "BTN_SIDE"]
+    dm.rescan(force=True)
+    s = dm.cfg.data["profiles"]["Desktop"]["devices"][UID]
+    assert s["assignments"] == {"BTN_BACK": {"type": "mouse", "button": "BTN_LEFT"},
+                                "BTN_FORWARD": {"type": "key", "keys": ["KEY_E"]}}
+    assert s["assignments_shift"] == {"BTN_TASK": {"type": "media", "key": "KEY_MUTE"}}
+    assert dm.seen_buttons[UID] == ["BTN_SIDE"]
+    assert not mouse.spy_on
+
+
+def test_reset_device(monkeypatch):
+    dm, mouse = setup(monkeypatch)
+    dm.rescan(force=True)
+    assign(dm, {"SPY_7": {"type": "key", "keys": ["KEY_B"]}})
+    dm._on_press(UID, "SPY_7")
+    assert mouse.spy_on
+    dm.handle({"cmd": "reset_device", "args": {"uid": UID, "profile": "Desktop"}})
+    assert UID not in dm.cfg.data["profiles"]["Desktop"]["devices"]
+    assert UID not in dm.seen_buttons and not mouse.spy_on
