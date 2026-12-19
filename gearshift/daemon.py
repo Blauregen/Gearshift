@@ -103,6 +103,8 @@ class Daemon:
                 self.host_mode.add(g.uid)
                 # the buttons that reach evdev can differ in host mode: check again
                 attempt("button check", g.refresh_spy)
+                if self._migrate_spy(g):
+                    s = self.cfg.device_settings(self.profile, g.uid)
             elif not need_host:
                 # keyboards etc. keep running their own profile (and backlight)
                 def back_to_onboard():
@@ -294,6 +296,29 @@ class Daemon:
         for old in g.legacy_uids:
             if old in self.seen_buttons and g.uid not in self.seen_buttons:
                 self.seen_buttons[g.uid] = self.seen_buttons.pop(old)
+        self._migrate_spy(g)
+
+    def _migrate_spy(self, g: GDevice) -> bool:
+        """Buttons once read through the spy (SPY_<n>) that now arrive through evdev: move
+        their assignments to the evdev name, so the list shows G7 once, not G7 and Button 7.
+        (Gearshift 0.6.0 before its release ran the spy on G502s that didn't need it.)"""
+        if not g.spy_mapping:
+            return False
+        from .remap import name_of
+        renames = {}
+        for i, hid in enumerate(g.spy_mapping, 1):
+            old = f"{F.SPY_PREFIX}{i}"
+            hid = hid or i
+            if old not in g.spy_only and 1 <= hid <= 16:
+                renames[old] = name_of(0x110 + hid - 1)
+        changed = self.cfg.rename_buttons(g.uid, renames)
+        if changed:
+            log.info("%s: moved button assignments %s", g.name, renames)
+        seen = self.seen_buttons.get(g.uid, [])
+        if any(n in renames for n in seen):
+            self.seen_buttons[g.uid] = [n for n in seen if n not in renames]
+            self._save_seen()
+        return changed
 
     def restore_devices(self) -> None:
         """On exit: give lighting and onboard profiles back so devices behave as without us."""
@@ -329,12 +354,23 @@ class Daemon:
         seen = self.seen_buttons.setdefault(uid, [])
         if name not in seen:
             seen.append(name)
-            try:
-                os.makedirs(os.path.dirname(self.SEEN_PATH), exist_ok=True)
-                with open(self.SEEN_PATH, "w") as f:
-                    json.dump(self.seen_buttons, f)
-            except OSError:
-                pass
+            self._save_seen()
+
+    def _save_seen(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(self.SEEN_PATH), exist_ok=True)
+            with open(self.SEEN_PATH, "w") as f:
+                json.dump(self.seen_buttons, f)
+        except OSError:
+            pass
+
+    def reset_device(self, uid: str, profile: str) -> None:
+        """Back to defaults in one profile, and forget which buttons were pressed."""
+        with self.lock:
+            self.cfg.reset_device(uid, profile)
+            if self.seen_buttons.pop(uid, None) is not None:
+                self._save_seen()
+            self.apply_profile(self.cfg.profile_for(*self.window))
 
     def poll_button(self) -> dict:
         """GUI asks this while the Assignments page is open; keeps the spy alive."""
@@ -479,6 +515,9 @@ class Daemon:
             return {"ok": True}
         if cmd == "preview_lighting":
             self._apply_lighting(self.mgr.devices[a["uid"]], a["lighting"])
+            return {"ok": True}
+        if cmd == "reset_device":
+            self.reset_device(a["uid"], a.get("profile") or self.profile)
             return {"ok": True}
         if cmd == "poll_button":
             return self.poll_button()

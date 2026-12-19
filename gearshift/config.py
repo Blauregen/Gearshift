@@ -127,6 +127,37 @@ class Config:
                 self.save()
         return changed
 
+    def rename_buttons(self, uid: str, renames: dict[str, str]) -> bool:
+        """Move a device's assignments from old button names to new ones, in every profile and
+        both layers. If the new name already has an assignment, that one wins."""
+        changed = False
+        with self.lock:
+            for prof in self.data["profiles"].values():
+                dev = prof.get("devices", {}).get(uid)
+                if not dev:
+                    continue
+                for layer in ("assignments", "assignments_shift"):
+                    table = dev.get(layer) or {}
+                    for old, new in renames.items():
+                        if old in table:
+                            action = table.pop(old)
+                            changed = True
+                            if new not in table or table[new].get("type", "default") == "default":
+                                table[new] = action
+            if changed:
+                self.save()
+        return changed
+
+    def reset_device(self, uid: str, profile: str) -> bool:
+        """Forget everything set for a device in one profile: it goes back to defaults."""
+        with self.lock:
+            devs = self.data["profiles"].get(profile, {}).get("devices", {})
+            if uid not in devs:
+                return False
+            del devs[uid]
+            self.save()
+            return True
+
     # -- lookups ----------------------------------------------------------
     def device_settings(self, profile: str, uid: str) -> dict:
         """Settings of a device in a profile, falling back to the default profile, then defaults."""

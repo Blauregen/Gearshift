@@ -47,6 +47,10 @@ def icon(name: str, color: str = TEXT, size: int = 26) -> QIcon:
             p.drawLine(c + QPointF(math.cos(ang) * s * 0.24, math.sin(ang) * s * 0.24),
                        c + QPointF(math.cos(ang) * s * 0.36, math.sin(ang) * s * 0.36))
         p.drawEllipse(c, s * 0.26, s * 0.26)
+    elif name == "reset":    # circular arrow
+        p.drawArc(QRectF(s * 0.22, s * 0.22, s * 0.56, s * 0.56), 100 * 16, 290 * 16)
+        p.drawLine(QPointF(s * 0.45, s * 0.22), QPointF(s * 0.34, s * 0.13))
+        p.drawLine(QPointF(s * 0.45, s * 0.22), QPointF(s * 0.35, s * 0.32))
     elif name == "menu":
         for y in (0.3, 0.5, 0.7):
             p.drawLine(QPointF(s * 0.22, s * y), QPointF(s * 0.78, s * y))

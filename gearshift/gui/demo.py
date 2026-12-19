@@ -66,4 +66,10 @@ class DemoClient:
                                 {"class": "firefox", "title": "Mozilla Firefox"}]}
         if cmd == "poll_button":
             return self.press
+        if cmd == "reset_device":
+            self.config["profiles"].get(a.get("profile"), {}).get("devices", {}).pop(a["uid"], None)
+            for d in self.status["devices"]:
+                if d["uid"] == a["uid"]:
+                    d["seen_buttons"] = []
+            return {"ok": True}
         return {"ok": True}

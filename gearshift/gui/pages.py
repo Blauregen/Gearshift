@@ -172,7 +172,29 @@ class DevicePage(QWidget):
             self.buttons[key] = b
             self.stack.addWidget(self.views[key])
         rl.addStretch(1)
+        reset = QPushButton(); reset.setObjectName("railbtn"); reset.setIcon(icon("reset"))
+        reset.setIconSize(QSize(24, 24)); reset.setToolTip("Reset this device")
+        reset.clicked.connect(self.reset_device)
+        rl.addWidget(reset)
         l.addWidget(rail); l.addWidget(self.stack, 1)
+
+    def reset_device(self):
+        if not self.uid:
+            return
+        dev = self.store.device(self.uid) or {}
+        profile = self.store.profile
+        if QMessageBox.question(
+                self, "Reset device?",
+                f"Reset {dev.get('name', 'this device')} in the profile \u201c{profile}\u201d?\n\n"
+                "Its DPI, report rate, lighting and button assignments in this profile go back to "
+                "the defaults, and the list of buttons you pressed is cleared.") != QMessageBox.Yes:
+            return
+        self.store.discard_pending()     # an unsaved edit must not bring the old settings back
+        self.store.config["profiles"].get(profile, {}).get("devices", {}).pop(self.uid, None)
+        self.store.call("reset_device", uid=self.uid, profile=profile)
+        self.store.reload_config()
+        self.store.refresh_status()
+        self.open(self.uid)
 
     def open(self, uid):
         self.uid = uid
