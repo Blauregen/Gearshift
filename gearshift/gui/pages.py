@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 from .art import DeviceArt
 from ..config import bank_key
-from .widgets import BatteryBadge, ColorField, DpiTrack, KeyCapture, Swatch, icon, pretty_key
+from .widgets import BatteryBadge, ColorField, DpiTrack, KeyCapture, ModifierBar, Swatch, icon, pretty_key
 
 
 def label(text, obj=None):
@@ -506,9 +506,12 @@ class AssignView(QWidget):
         self.cap_assign = QPushButton("ASSIGN"); self.cap_assign.setObjectName("primary")
         self.cap_assign.setEnabled(False); self.cap_assign.clicked.connect(self._assign_captured)
         cap_clear = QPushButton("CLEAR"); cap_clear.clicked.connect(self._clear_captured)
+        self.cap_mods = ModifierBar(self.cap)
         self.pages.addWidget(vbox(label("Record a keystroke or key combination, then press ASSIGN. Keys are "
-                                        "stored by physical position, so your German layout works.", "muted"),
-                                  self.cap, hbox(cap_clear, "stretch", self.cap_assign), "stretch"))
+                                        "stored by physical position, so your German layout works. If the "
+                                        "desktop catches a shortcut (Super+L locks the screen), switch the "
+                                        "modifier on below and press only the key.", "muted"),
+                                  self.cap, self.cap_mods, hbox(cap_clear, "stretch", self.cap_assign), "stretch"))
         self.pages.widget(1).findChild(QLabel).setWordWrap(True)
         # actions (run a command / app)
         self.cmd_edit = QLineEdit(); self.cmd_edit.setPlaceholderText("e.g. obs, spotify, hyprctl dispatch ...")
@@ -686,6 +689,7 @@ class AssignView(QWidget):
         self._clear_captured()
 
     def _clear_captured(self):
+        self.cap_mods.clear()
         self.cap.reset()
         self.cap_assign.setEnabled(False)
 
@@ -803,7 +807,9 @@ class MacroEditor(QDialog):
         l.addWidget(label("MACRO", "h1"))
         l.addWidget(self.name_edit)
         l.addWidget(label("REPEAT", "h2")); l.addWidget(self.mode)
-        l.addWidget(label("RECORD", "h2")); l.addWidget(self.rec); l.addWidget(self.auto_delay)
+        self.rec_mods = ModifierBar(self.rec)
+        l.addWidget(label("RECORD", "h2")); l.addWidget(self.rec); l.addWidget(self.rec_mods)
+        l.addWidget(self.auto_delay)
         l.addWidget(label("STEPS", "h2")); l.addWidget(self.steps, 1)
         l.addWidget(hbox(self.delay, add_delay, rm, clear))
         l.addWidget(hbox(delete, "stretch", save))
@@ -839,6 +845,8 @@ class KeyRecorder(KeyCapture):
         self.setPlaceholderText("Click here and type to record")
         self.record_delays = True
         self._t = None          # (clock, time) of the last event
+        self._keys_down: set[str] = set()
+        self._mods_down: list[str] = []
 
     def _delay(self, t: float | None):
         import time
@@ -850,10 +858,26 @@ class KeyRecorder(KeyCapture):
         self._t = now
 
     def _down(self, n, t):
-        self._delay(t); self.step.emit({"down": n}); self.setText(f"recording… {pretty_key(n)}")
+        self._delay(t)
+        if n not in self.sticky:
+            # switched-on modifiers go down before the first key and up after the last
+            if not self._keys_down:
+                self._mods_down = [m for m in self.sticky]
+                for m in self._mods_down:
+                    self.step.emit({"down": m})
+            self._keys_down.add(n)
+        self.step.emit({"down": n}); self.setText(f"recording… {pretty_key(n)}")
 
     def _up(self, n, t):
         self._delay(t); self.step.emit({"up": n})
+        self._keys_down.discard(n)
+        if not self._keys_down and self._mods_down:
+            for m in reversed(self._mods_down):
+                self.step.emit({"up": m})
+            self._mods_down = []
+
+    def set_sticky(self, mods):
+        self.sticky = list(mods)        # nothing to show: the steps list is the display
 
     def focusOutEvent(self, ev):
         super().focusOutEvent(ev)
