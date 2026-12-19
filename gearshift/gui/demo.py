@@ -68,7 +68,7 @@ class DemoClient:
         if cmd == "poll_button":
             return self.press
         if cmd == "record_start":
-            return {"ok": False}        # no real keyboards to grab in the demo
+            return {"ok": False, "reason": "demo mode, no real keyboards"}
         if cmd == "reset_device":
             self.config["profiles"].get(a.get("profile"), {}).get("devices", {}).pop(a["uid"], None)
             for d in self.status["devices"]:

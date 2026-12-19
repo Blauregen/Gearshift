@@ -25,7 +25,7 @@ app with a G Hub-style interface.
   so shortcuts like Alt+F4 or Super are recorded instead of acting on the desktop. Keys from
   other keyboards still reach the desktop. For those, switch on CTRL/SHIFT/ALT/SUPER under
   the field and press only the key: Super+L is recorded without the screen locking.
-  Click outside the field to stop recording.
+  Press ● RECORD to start and ■ STOP to finish (Esc, Enter and Tab are recorded too).
 - **Lighting:** fixed, breathing, colour cycle, pulse and ripple, per zone. Per-key keyboards
   are painted key by key. *Device default* leaves the device's own lighting alone.
 - **Device illustrations** lit live with your lighting (breathing, cycle and ripple animate),
