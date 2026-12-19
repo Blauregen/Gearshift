@@ -373,18 +373,18 @@ def spy_pressed(params: bytes) -> int:
 def spy_only_buttons(mapping: list[int], evdev_names: list[str]) -> list[str]:
     """Physical buttons that do not come through evdev, named SPY_<n> (n counted from 1).
 
-    A button is missing from evdev when the firmware maps it to nothing, or to a HID button
-    the device's input node does not have. Without evdev names to compare against (no input
-    node found) only the unmapped ones count. A mapping that is all zeros is not a real
-    answer (some firmware reports that outside host mode), so it yields nothing."""
-    if not any(mapping):
+    A mapping entry of 0 means "firmware default": physical button n sends HID button n.
+    (Checked on a G502 LIGHTSPEED: its mapping reads 0 for sniper, G7-G9 and the wheel
+    tilts, yet they arrive as HID buttons 6-11.) A button is missing from evdev only when
+    the HID button it sends is one the device's input node does not have. Without any
+    input node there is nothing to compare against, so nothing is reported."""
+    if not evdev_names:
         return []
     from ..remap import name_of   # lazy: keeps this module free of evdev
     names = set(evdev_names)
     out = []
     for i, hid_button in enumerate(mapping, 1):
-        if hid_button == 0:
-            out.append(f"{SPY_PREFIX}{i}")
-        elif names and (not 1 <= hid_button <= 16 or name_of(0x110 + hid_button - 1) not in names):
+        hid_button = hid_button or i
+        if not 1 <= hid_button <= 16 or name_of(0x110 + hid_button - 1) not in names:
             out.append(f"{SPY_PREFIX}{i}")
     return out

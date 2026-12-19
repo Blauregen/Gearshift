@@ -51,13 +51,14 @@ def assign(dm, table, shifted=None):
 
 def test_spy_only_buttons_from_mapping():
     five = EVDEV_FIVE
+    # 0 = firmware default: button n sends HID button n
     assert F.spy_only_buttons([1, 2, 3, 4, 5, 0, 0], five) == ["SPY_6", "SPY_7"]
+    assert F.spy_only_buttons([1, 2, 3, 4, 5, 0, 0], five + ["BTN_FORWARD", "BTN_BACK"]) == []
     # mapped to HID button 6 (BTN_FORWARD) but the input node has no such button
     assert F.spy_only_buttons([1, 2, 3, 4, 5, 6], five) == ["SPY_6"]
     assert F.spy_only_buttons([1, 2, 3, 4, 5, 6], five + ["BTN_FORWARD"]) == []
     assert F.spy_only_buttons([1, 2, 3, 4, 5, 9], five + ["BTN_0x118"]) == []
-    assert F.spy_only_buttons([0, 0, 0, 0], five) == []          # not a real answer
-    assert F.spy_only_buttons([1, 2, 0], []) == ["SPY_3"]         # no input node to compare
+    assert F.spy_only_buttons([1, 2, 0], []) == []                # no input node to compare
 
 
 def test_probe_is_read_only_and_host_mode_recheck(monkeypatch):
@@ -66,10 +67,11 @@ def test_probe_is_read_only_and_host_mode_recheck(monkeypatch):
     assert g.uid == UID
     # probing reads the mapping but changes nothing: still onboard mode, spy off
     assert mouse.mode == 1 and not mouse.spy_on
-    assert g.spy_only == []                    # onboard mode answers all zeros
+    assert g.spy_only == ["SPY_6", "SPY_7", "SPY_8", "SPY_9", "SPY_10", "SPY_11"]
+    mouse.host_map = [1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0]   # host mode: button 6 now sent as HID 6
     dm.apply_profile(only=g)                   # DPI -> host mode, then the buttons are checked again
     assert mouse.mode == 2
-    assert g.spy_only == ["SPY_6", "SPY_7", "SPY_8", "SPY_9", "SPY_10", "SPY_11"]
+    assert g.spy_only == ["SPY_6", "SPY_7", "SPY_8", "SPY_9", "SPY_10", "SPY_11"]  # 6 still not in evdev
     assert dm.status()["devices"][0]["spy_buttons"] == g.spy_only
     assert not mouse.spy_on                    # nothing assigned: the spy stays off
 
@@ -159,3 +161,15 @@ def test_assignments_list_shows_spy_buttons():
     assert button_list(dev, set()) == EVDEV_FIVE + ["SPY_6", "SPY_7", "SPY_9"]
     from gearshift.gui.widgets import pretty_key
     assert pretty_key("SPY_7") == "Button 7"
+
+
+def test_real_g502_needs_no_spy(monkeypatch):
+    """Regression: a G502 LIGHTSPEED reads 0 (default) for buttons 6-11 yet sends them as
+    HID buttons 6-11. Starting the spy for press-to-select silenced them in evdev."""
+    all16 = EVDEV_FIVE + ["BTN_FORWARD", "BTN_BACK", "BTN_TASK"] + [f"BTN_0x{c:03x}" for c in range(0x118, 0x120)]
+    dm, mouse = setup(monkeypatch, evdev_names=all16)
+    dm.rescan(force=True)
+    g = dm.mgr.devices[UID]
+    assert mouse.mode == 2 and g.spy_only == []
+    dm.poll_button()
+    assert not mouse.spy_on
