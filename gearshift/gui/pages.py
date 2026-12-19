@@ -1,4 +1,4 @@
-"""Home, device (Lighting / Assignments / Sensitivity) and Profiles pages."""
+"""Home, device (Lighting / Assignments / Sensitivity / Audio) and Profiles pages."""
 from __future__ import annotations
 
 import copy
@@ -70,6 +70,9 @@ class DeviceCard(QWidget):
         l.addWidget(self.art, 1)
         l.addWidget(name)
         l.addWidget(hbox("stretch", self.batt, "stretch"))
+        if dev.get("asleep"):
+            off = label("SWITCHED OFF", "h2"); off.setAlignment(Qt.AlignCenter)
+            l.addWidget(off)
         self._hover = False
 
     def enterEvent(self, _):
@@ -113,7 +116,7 @@ class HomePage(QWidget):
 
     def rebuild(self):
         devs = self.store.status.get("devices", [])
-        sig = [(d["uid"], d["name"], str(d.get("battery")),
+        sig = [(d["uid"], d["name"], str(d.get("battery")), d.get("asleep"),
                 json.dumps(self._lighting(d["uid"]), sort_keys=True)) for d in devs]
         if sig == self._sig:
             return
@@ -165,9 +168,11 @@ class DevicePage(QWidget):
         self.stack = QStackedWidget()
         self.views = {
             "light": LightingView(store), "assign": AssignView(store), "dpi": SensitivityView(store),
+            "audio": AudioView(store),
         }
         self.buttons = {}
-        for key, tip in (("light", "Lighting"), ("assign", "Assignments"), ("dpi", "Sensitivity")):
+        for key, tip in (("light", "Lighting"), ("assign", "Assignments"), ("dpi", "Sensitivity"),
+                         ("audio", "Audio")):
             b = QPushButton(); b.setObjectName("railbtn"); b.setCheckable(True)
             b.setIcon(icon(key)); b.setIconSize(QSize(26, 26)); b.setToolTip(tip)
             b.clicked.connect(lambda _=False, k=key: self.show_view(k))
@@ -189,7 +194,7 @@ class DevicePage(QWidget):
         if QMessageBox.question(
                 self, "Reset device?",
                 f"Reset {dev.get('name', 'this device')} in the profile \u201c{profile}\u201d?\n\n"
-                "Its DPI, report rate, lighting and button assignments in this profile go back to "
+                "Its DPI, report rate, lighting, audio and button assignments in this profile go back to "
                 "the defaults, and the list of buttons you pressed is cleared.") != QMessageBox.Yes:
             return
         self.store.discard_pending()     # an unsaved edit must not bring the old settings back
@@ -202,14 +207,21 @@ class DevicePage(QWidget):
     def open(self, uid):
         self.uid = uid
         dev = self.store.device(uid) or {}
-        avail = {"light": bool(dev.get("zones")), "assign": True, "dpi": bool(dev.get("dpi"))}
+        headset = dev.get("kind") == "headset"
+        avail = {"light": bool(dev.get("zones")), "dpi": bool(dev.get("dpi")), "audio": bool(dev.get("audio")),
+                 # a headset has nothing to assign unless it has G-keys
+                 "assign": not headset or bool(dev.get("gkeys"))}
         for k, b in self.buttons.items():
             b.setVisible(avail[k])
         for v in self.views.values():
             v.load(uid)
-        first = next(k for k in ("dpi", "assign", "light") if avail[k]) if dev.get("kind") == "mouse" \
-            else next(k for k in ("light", "assign", "dpi") if avail[k])
-        self.show_view(first)
+        order = {"mouse": ("dpi", "assign", "light", "audio"),
+                 "headset": ("audio", "light", "assign", "dpi")}.get(dev.get("kind"), ("light", "assign", "dpi", "audio"))
+        first = next((k for k in order if avail[k]), None)
+        if first:
+            self.show_view(first)
+        else:                         # nothing we can change on this device
+            self.stack.setCurrentWidget(self.views["audio"])
 
     def show_view(self, key):
         self.buttons[key].setChecked(True)
@@ -983,6 +995,172 @@ class SensitivityView(QWidget):
         if self._loading or self.rate.currentData() is None:
             return
         self.store.settings(self.uid)["report_rate"] = self.rate.currentData()
+        self.store.commit()
+
+
+# ---------------------------------------------------------------------- audio (headsets)
+
+# Equalizer presets as a curve over frequency, so they fit any number of bands.
+EQ_PRESETS = {
+    "Flat": lambda hz: 0,
+    "Bass boost": lambda hz: 6 if hz < 150 else 4 if hz < 400 else 1 if hz < 1000 else 0,
+    "Footsteps (FPS)": lambda hz: -4 if hz < 200 else -1 if hz < 800 else 4 if hz < 6000 else 2,
+    "Voice": lambda hz: -3 if hz < 200 else 0 if hz < 800 else 3 if hz < 4000 else 0,
+}
+AUTO_OFF = [(None, "Headset default"), (0, "Never"), (5, "5 minutes"), (10, "10 minutes"),
+            (15, "15 minutes"), (30, "30 minutes"), (60, "1 hour")]
+
+
+def hz_label(hz: int) -> str:
+    return f"{hz / 1000:g}k" if hz >= 1000 else str(hz)
+
+
+class AudioView(QWidget):
+    """Sidetone, equalizer and power-off timer. Each starts unset ("headset default"):
+    then Gearshift never touches it."""
+
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        self.uid = None
+        self.eq_info = None
+        self._loading = False
+        l = QVBoxLayout(self); l.setContentsMargins(50, 30, 50, 30); l.setSpacing(12)
+        l.addWidget(label("AUDIO", "h1"))
+        self.asleep = label("The headset is switched off. Changes are made when you switch it on.", "muted")
+        l.addWidget(self.asleep)
+
+        self.side_box = QWidget(); sl = QVBoxLayout(self.side_box); sl.setContentsMargins(0, 10, 0, 0)
+        self.side_on = QCheckBox("Set sidetone"); self.side_on.toggled.connect(self._sidetone)
+        self.side = QSlider(Qt.Horizontal); self.side.setRange(0, 100); self.side.setFixedWidth(360)
+        self.side_val = label("", "muted"); self.side_val.setMinimumWidth(40)
+        self.side.valueChanged.connect(self._sidetone)
+        sl.addWidget(label("SIDETONE", "h2"))
+        sl.addWidget(hbox(self.side_on, "stretch"))
+        sl.addWidget(hbox(self.side, self.side_val, "stretch"))
+        sl.addWidget(label("How much of your own voice you hear in the headset", "muted"))
+        l.addWidget(self.side_box)
+
+        self.eq_box = QWidget(); el = QVBoxLayout(self.eq_box); el.setContentsMargins(0, 16, 0, 0)
+        self.eq_on = QCheckBox("Set equalizer"); self.eq_on.toggled.connect(self._eq_toggled)
+        self.preset = QComboBox(); self.preset.addItem("Preset…", None)
+        for name in EQ_PRESETS:
+            self.preset.addItem(name, name)
+        self.preset.activated.connect(self._preset)
+        el.addWidget(label("EQUALIZER", "h2"))
+        el.addWidget(hbox(self.eq_on, self.preset, "stretch"))
+        self.bands_row = QHBoxLayout(); self.bands_row.setSpacing(18)
+        bw = QWidget(); bw.setLayout(self.bands_row)
+        el.addWidget(hbox(bw, "stretch"))
+        self.sliders: list[tuple[QSlider, QLabel]] = []
+        l.addWidget(self.eq_box)
+
+        self.off_box = QWidget(); ol = QVBoxLayout(self.off_box); ol.setContentsMargins(0, 16, 0, 0)
+        self.auto_off = QComboBox()
+        for minutes, text in AUTO_OFF:
+            self.auto_off.addItem(text, minutes)
+        self.auto_off.currentIndexChanged.connect(self._auto_off)
+        ol.addWidget(label("AUTO POWER-OFF", "h2"))
+        ol.addWidget(hbox(self.auto_off, "stretch"))
+        ol.addWidget(label("Switch the headset off after this long without sound", "muted"))
+        l.addWidget(self.off_box)
+        self.none = label("Gearshift can't change any audio settings on this device.", "muted")
+        l.addWidget(self.none)
+        l.addStretch(1)
+
+    def load(self, uid):
+        self.uid = uid
+        dev = self.store.device(uid) or {}
+        audio = dev.get("audio") or {}
+        s = self.store.settings(uid)
+        self._loading = True
+        self.asleep.setVisible(bool(dev.get("asleep")))
+        self.side_box.setVisible(bool(audio.get("sidetone")))
+        self.side_on.setChecked(s.get("sidetone") is not None)
+        self.side.setValue(s["sidetone"] if s.get("sidetone") is not None else 0)
+        self.side.setEnabled(s.get("sidetone") is not None)
+        self.side_val.setText(f"{self.side.value()}%")
+        self.eq_info = audio.get("eq")
+        self.eq_box.setVisible(bool(self.eq_info))
+        self._build_bands()
+        self.eq_on.setChecked(s.get("eq") is not None)
+        self._show_gains(s.get("eq"))
+        self.off_box.setVisible(bool(audio.get("auto_off")))
+        self.auto_off.setCurrentIndex(max(0, self.auto_off.findData(s.get("auto_off"))))
+        if s.get("auto_off") is not None and self.auto_off.findData(s["auto_off"]) < 0:
+            self.auto_off.addItem(f"{s['auto_off']} minutes", s["auto_off"])
+            self.auto_off.setCurrentIndex(self.auto_off.count() - 1)
+        self.none.setVisible(not audio)
+        self._loading = False
+
+    # ------------------------------------------------------------------ equalizer
+    def _build_bands(self):
+        while self.bands_row.count():
+            w = self.bands_row.takeAt(0).widget()
+            if w:
+                w.setParent(None); w.deleteLater()
+        self.sliders = []
+        if not self.eq_info:
+            return
+        lo, hi = self.eq_info["min"], self.eq_info["max"]
+        for hz in self.eq_info["bands"]:
+            sl = QSlider(Qt.Vertical); sl.setRange(lo, hi); sl.setFixedHeight(160)
+            sl.setTickPosition(QSlider.NoTicks)
+            val = label("0 dB", "muted"); val.setAlignment(Qt.AlignCenter)
+            sl.valueChanged.connect(lambda v, lab=val: (lab.setText(f"{v:+d} dB" if v else "0 dB"), self._gains()))
+            name = label(hz_label(hz), "h2"); name.setAlignment(Qt.AlignCenter)
+            col = vbox(val, sl, name, spacing=6)
+            col.layout().setAlignment(sl, Qt.AlignHCenter)
+            self.bands_row.addWidget(col)
+            self.sliders.append((sl, val))
+
+    def _show_gains(self, gains):
+        on = gains is not None
+        gains = list(gains or [])
+        was, self._loading = self._loading, True
+        for i, (sl, _) in enumerate(self.sliders):
+            sl.setValue(gains[i] if i < len(gains) else 0)
+            sl.setEnabled(on)
+        self.preset.setEnabled(on)
+        self._loading = was
+
+    def _eq_toggled(self, on):
+        if self._loading:
+            return
+        s = self.store.settings(self.uid)
+        s["eq"] = [sl.value() for sl, _ in self.sliders] if on else None
+        self._show_gains(s["eq"])
+        self.store.commit()
+
+    def _preset(self, _i):
+        name = self.preset.currentData()
+        if not name or not self.eq_info:
+            return
+        lo, hi = self.eq_info["min"], self.eq_info["max"]
+        gains = [max(lo, min(hi, EQ_PRESETS[name](hz))) for hz in self.eq_info["bands"]]
+        self._show_gains(gains)
+        self.store.settings(self.uid)["eq"] = gains
+        self.store.commit()
+
+    def _gains(self):
+        if self._loading:
+            return
+        self.store.settings(self.uid)["eq"] = [sl.value() for sl, _ in self.sliders]
+        self.store.commit()
+
+    # ------------------------------------------------------------------ sidetone, power-off
+    def _sidetone(self, *_):
+        self.side_val.setText(f"{self.side.value()}%")
+        self.side.setEnabled(self.side_on.isChecked())
+        if self._loading:
+            return
+        self.store.settings(self.uid)["sidetone"] = self.side.value() if self.side_on.isChecked() else None
+        self.store.commit()
+
+    def _auto_off(self, _i):
+        if self._loading:
+            return
+        self.store.settings(self.uid)["auto_off"] = self.auto_off.currentData()
         self.store.commit()
 
 

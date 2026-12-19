@@ -37,6 +37,12 @@ def icon(name: str, color: str = TEXT, size: int = 26) -> QIcon:
             ang = a * math.pi / 2
             p.drawLine(c + QPointF(math.cos(ang) * s * 0.18, math.sin(ang) * s * 0.18),
                        c + QPointF(math.cos(ang) * s * 0.42, math.sin(ang) * s * 0.42))
+    elif name == "audio":    # headphones
+        p.drawArc(QRectF(s * 0.2, s * 0.18, s * 0.6, s * 0.6), 0, 180 * 16)
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.5, s * 0.14, s * 0.26), 3, 3)
+        p.drawRoundedRect(QRectF(s * 0.7, s * 0.5, s * 0.14, s * 0.26), 3, 3)
+        p.drawLine(QPointF(s * 0.2, s * 0.48), QPointF(s * 0.2, s * 0.5))
+        p.drawLine(QPointF(s * 0.8, s * 0.48), QPointF(s * 0.8, s * 0.5))
     elif name == "back":
         p.drawLine(QPointF(s * 0.62, s * 0.25), QPointF(s * 0.38, s / 2))
         p.drawLine(QPointF(s * 0.38, s / 2), QPointF(s * 0.62, s * 0.75))

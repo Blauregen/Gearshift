@@ -32,6 +32,10 @@ app with a G Hub-style interface.
   with a full ISO/ANSI keyboard layout in your language. In Assignments, click a key or button
   on the drawing to select it.
 - **Battery** level for wireless devices.
+- **Headsets:** sidetone, equalizer (with presets) and auto power-off, per profile, plus
+  lighting and battery. Each starts at *Headset default*, which leaves the headset's own
+  value alone. Works with headsets that speak HID++ 2.0 on their own USB dongle or cable,
+  such as the G533, G535, G633, G635, G733, G933, G935 and PRO X Wireless.
 - Works on **Wayland and X11**: buttons are remapped below the compositor (evdev/uinput).
 - **Tray icon:** closing the window keeps Gearshift in the tray, where you can open or quit
   it (turn this off in the gear menu). `gearshift --hidden` starts straight into the tray.
@@ -50,7 +54,8 @@ app with a G Hub-style interface.
 | G915 WIRELESS | LIGHTSPEED receiver | lighting, G-keys, key remapping |
 
 Other HID++ 2.0 devices (most G mice and keyboards since around 2017) should work, since
-Gearshift asks each device what it supports. Please
+Gearshift asks each device what it supports. Headset support is new and not tested on real
+hardware yet: a probe from your headset helps a lot. Please
 [report your device](../../issues/new?template=device-report.yml), whether it works or not.
 
 ## Install
@@ -106,6 +111,10 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
   change live. When the service stops, every device gets its onboard profiles and own
   lighting back.
 - Buttons are only grabbed while the active profile remaps something on that device.
+- Headset sidetone, EQ and power-off timer are only written once you set them. Gearshift
+  remembers the headset's own values first and puts them back when you switch to a profile
+  that doesn't set them, and when the service stops. A headset that is switched off stays
+  listed as *switched off*, and gets its settings again when you switch it on.
 - After an update the service restarts itself with the new code within about 20 seconds
   (`install.sh` restarts it right away). A window left in the tray offers a restart.
 - Mouse buttons the firmware doesn't send to Linux in host mode are found by reading the
@@ -127,14 +136,16 @@ gearshift --demo                                 # the GUI with fake devices
 
 ## Not supported yet
 
-Firmware updates, headset EQ and mic effects, screen-sampler and audio-visualizer lighting,
+Firmware updates, headset mic effects (noise reduction, Blue VO!CE), surround sound, the newer
+PRO X 2 LIGHTSPEED and G522 headsets (they use a different protocol), screen-sampler and audio-visualizer lighting,
 editing the profiles stored in a device's onboard memory, and receiver pairing (use Solaar
 for that once). Contributions are very welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 
-The HID++ protocol work stands on the shoulders of [Solaar](https://github.com/pwr-Solaar/Solaar)
-and [libratbag](https://github.com/libratbag/libratbag), which documented much of it in the open.
+The HID++ protocol work stands on the shoulders of [Solaar](https://github.com/pwr-Solaar/Solaar),
+[libratbag](https://github.com/libratbag/libratbag) and, for headsets,
+[HeadsetControl](https://github.com/Sapd/HeadsetControl), which documented much of it in the open.
 
 ## License
 

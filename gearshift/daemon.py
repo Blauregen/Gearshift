@@ -53,6 +53,8 @@ class Daemon:
         self.host_mode: set[str] = set()     # devices we switched to host mode
         self.sw_light: set[str] = set()      # devices whose lighting we took over
         self.hw_spy: set[str] = set()        # devices with the 0x8110 button spy running
+        self.audio_orig: dict[str, dict] = {}  # headset values from before we changed them
+        self.asleep: set[str] = set()        # headsets that are switched off (dongle still there)
         self.lock = threading.RLock()
         self.profile = self.cfg.data["default_profile"]
         self.window = ("", "")
@@ -126,6 +128,7 @@ class Daemon:
         if g.report_rates and s.get("report_rate") in g.report_rates:
             attempt("report rate", lambda: F.set_report_rate(g.hid, s["report_rate"]))
         self._apply_lighting(g, s.get("lighting", {}))
+        self._apply_audio(g, s)
         # buttons
         assigns, shifted = s.get("assignments", {}), s.get("assignments_shift", {})
         if self.remapper:
@@ -234,21 +237,91 @@ class Daemon:
             except HW_ERRORS as ex:
                 log.warning("%s: lighting zone %d failed: %s", g.name, z.index, ex)
 
+    # ------------------------------------------------------------ headsets
+    AUDIO = ("sidetone", "eq", "auto_off")
+
+    def _audio_ops(self, g: GDevice) -> dict:
+        """name -> (read, write) for what this headset has."""
+        ops = {}
+        if g.sidetone:
+            ops["sidetone"] = (lambda: F.get_sidetone(g.hid), lambda v: F.set_sidetone(g.hid, v))
+        if g.eq:
+            ops["eq"] = (lambda: F.get_eq(g.hid, g.eq), lambda v: F.set_eq(g.hid, g.eq, v))
+        if g.auto_off:
+            ops["auto_off"] = (lambda: F.get_auto_off(g.hid), lambda v: F.set_auto_off(g.hid, v))
+        return ops
+
+    def _apply_audio(self, g: GDevice, s: dict) -> None:
+        """Sidetone, equalizer and power-off timer. Unset (None) means the headset keeps its
+        own value: the first time we change one we remember the old value, and put it back
+        when a profile without it comes up and when the service stops."""
+        if g.uid in self.asleep:
+            return
+        orig = self.audio_orig.setdefault(g.uid, {})
+        for name, (read, write) in self._audio_ops(g).items():
+            want = s.get(name)
+            try:
+                if want is None:
+                    if name in orig:
+                        write(orig.pop(name))
+                    continue
+                if name not in orig:
+                    orig[name] = read()
+                write(want)
+            except HW_ERRORS as ex:
+                log.warning("%s: %s failed: %s", g.name, name, ex)
+
+    def _restore_audio(self, g: GDevice) -> None:
+        orig = self.audio_orig.pop(g.uid, {})
+        ops = self._audio_ops(g)
+        for name, value in orig.items():
+            if name in ops:
+                ops[name][1](value)
+
+    def _on_adc(self, g: GDevice, params: bytes) -> None:
+        """0x1F20 event (reader thread): switched on or off, or the battery changed."""
+        self._headset_power(g, F.adc_battery(params))
+
+    def _headset_power(self, g: GDevice, b) -> None:
+        """b: the headset's battery, None while it is switched off. Applying the profile
+        runs on its own thread, because this can be called from the reader thread."""
+        if b is None:
+            if g.uid not in self.asleep:
+                log.info("%s: switched off", g.name)
+            self.asleep.add(g.uid)
+            self.battery.pop(g.uid, None)
+            return
+        self.battery[g.uid] = {"percent": b.percent, "charging": b.charging, "full": b.full}
+        if g.uid in self.asleep:
+            self.asleep.discard(g.uid)
+            log.info("%s: switched on", g.name)
+            # a headset forgets sidetone/EQ when it powers off: set them again
+            self.audio_orig.pop(g.uid, None)
+            threading.Thread(target=self.apply_profile, kwargs={"only": g}, daemon=True).start()
+
     # ------------------------------------------------------------ HID++ events
     def _hook_notifications(self, g: GDevice) -> None:
         key = id(g.hid.t)
         if key in self.hooked_transports:
             return
         self.hooked_transports.add(key)
-        g.hid.t.add_listener(self._on_hidpp)
+        t = g.hid.t
+        t.add_listener(lambda pkt: self._on_hidpp(pkt, t))
 
-    def _on_hidpp(self, pkt: bytes) -> None:
+    def _on_hidpp(self, pkt: bytes, transport=None) -> None:
+        """transport: the node the packet came from. Wired devices and headsets all use
+        index 0xFF, so the index alone can't tell a headset's event from a mouse's."""
         if pkt[3] & 0x0F:  # has a software id -> an answer, not a notification
             return
         for g in list(self.mgr.devices.values()):
-            if g.hid.index != pkt[1] or not self.remapper:
+            if g.hid.index != pkt[1] or (transport is not None and g.hid.t is not transport):
                 continue
             fid = next((f for f, i in g.features.items() if i == pkt[2] and i), None)
+            if fid == F.F_ADC_MEASUREMENT and pkt[3] >> 4 == 0:
+                self._on_adc(g, pkt[4:7])
+                continue
+            if not self.remapper:
+                continue
             if fid == F.F_GKEY:
                 mask = int.from_bytes(pkt[4:8], "little")
                 old = self.gkey_state.get(g.uid, 0)
@@ -366,6 +439,8 @@ class Daemon:
             try:
                 if g.uid in self.sw_light:
                     F.lighting_sw_control(g.hid, False)
+                if g.uid in self.audio_orig:
+                    self._restore_audio(g)
                 if g.uid in self.hw_spy:
                     F.spy_enable(g.hid, False)
                     self.hw_spy.discard(g.uid)
@@ -523,9 +598,15 @@ class Daemon:
         for g in list(self.mgr.devices.values()):
             try:
                 b = F.battery(g.hid)
+            except HidppError:
+                if F.F_ADC_MEASUREMENT in g.features:   # headsets refuse it while off
+                    self._headset_power(g, None)
+                continue
             except HW_ERRORS:
                 continue
-            if b:
+            if F.F_ADC_MEASUREMENT in g.features:  # headset: also tells whether it's on
+                self._headset_power(g, b)
+            elif b:
                 self.battery[g.uid] = {"percent": b.percent, "charging": b.charging, "full": b.full}
 
     def restart_if_updated(self) -> None:
@@ -566,6 +647,8 @@ class Daemon:
             d["seen_buttons"] = self.seen_buttons.get(g.uid, [])
             if g.mkeys:
                 d["mbank"] = self.mbank.get(g.uid, 1)
+            if g.uid in self.asleep:
+                d["asleep"] = True
             devs.append(d)
         return {"profile": self.profile, "locked": self.cfg.data.get("locked_profile"),
                 "app_detection": self.watcher.backend.name if self.watcher and self.watcher.backend else None,

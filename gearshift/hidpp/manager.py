@@ -47,6 +47,9 @@ class GDevice:
     perkey: list[int] = field(default_factory=list)        # per-key lighting key ids
     spy_mapping: list[int] = field(default_factory=list)   # 0x8110: HID button per physical button
     spy_only: list[str] = field(default_factory=list)      # buttons evdev never sees (SPY_<n>)
+    sidetone: bool = False                                 # headset: 0x8300
+    eq: F.EqInfo | None = None                             # headset: 0x8310 bands
+    auto_off: bool = False                                 # headset: 0x1F20 v2 power-off timer
 
     def refresh_spy(self) -> None:
         """Re-read which buttons evdev misses. Read only: safe to call while probing."""
@@ -74,6 +77,10 @@ class GDevice:
             "button_names": self.button_names,
             "spy_buttons": self.spy_only,
             "buttons": len(self.evdev_paths) > 0,
+            "audio": None if not (self.sidetone or self.eq or self.auto_off) else {
+                "sidetone": self.sidetone, "auto_off": self.auto_off,
+                "eq": None if not self.eq else {
+                    "bands": self.eq.bands, "min": self.eq.db_min, "max": self.eq.db_max}},
         }
 
 
@@ -146,7 +153,7 @@ class DeviceManager:
         except (HidppError, FeatureMissing, TimeoutError, OSError):
             pass
         for probe in (self._probe_dpi, self._probe_rates, self._probe_zones, self._probe_gkeys,
-                      self._probe_perkey):
+                      self._probe_perkey, self._probe_audio):
             try:
                 probe(g)
             except (HidppError, FeatureMissing, TimeoutError, OSError, IndexError, struct_error) as e:
@@ -189,6 +196,14 @@ class DeviceManager:
         if g.gkeys:
             g.mkeys = F.mkey_count(g.hid)
             g.mr_key = g.hid.has(F.F_MR_KEY)
+
+    @staticmethod
+    def _probe_audio(g):
+        """Headset sidetone, equalizer and power-off timer: reads only."""
+        g.sidetone = g.hid.has(F.F_SIDETONE)
+        if g.hid.has(F.F_EQUALIZER):
+            g.eq = F.eq_info(g.hid)
+        g.auto_off = F.has_auto_off(g.hid)
 
     @staticmethod
     def _probe_perkey(g):
@@ -264,6 +279,8 @@ class DeviceManager:
         except OSError as e:
             log.warning("cannot open %s: %s", info.path, e)
             return None, False
+        if info.long_only:
+            t.long_only = True     # HidppDevice then sends only long reports
         self.transports[info.path] = t
         self.infos[info.path] = info
         self.receivers.discard(info.path)
@@ -314,6 +331,14 @@ class DeviceManager:
                 if g and g.kind != "receiver":
                     self.devices[g.uid] = g
                 return
+        if info.path not in self.receivers:
+            # a wireless headset's own dongle: the headset was off when we looked, so
+            # nothing answered. Its dongle sends no link notification: ask again now.
+            if probe_slots and not self.device_at(info.path, DIRECT):
+                g = self._probe(t, info, DIRECT, timeout=0.5)
+                if g and g.kind != "receiver":
+                    self.devices[g.uid] = g
+            return
         if info.path in self.receivers and (new or probe_slots):
             for slot in range(1, 7):
                 if not self.device_at(info.path, slot):
