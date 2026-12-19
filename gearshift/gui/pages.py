@@ -372,9 +372,10 @@ MOUSE_BASE = ["BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE", "BTN_SIDE", "BTN_EXTRA"]
 # Mice whose extra buttons we know: (part of the device name, [(evdev name, label), ...]).
 # Input nodes declare 16 buttons whatever the mouse has, so these can't come from evdev.
 MODEL_BUTTONS = [
-    # G502 LIGHTSPEED / HERO in host mode: HID buttons 6-9 (checked on hardware)
+    # G502 LIGHTSPEED / HERO in host mode: HID buttons 6-11 (checked on hardware)
     ("G502", [("BTN_SIDE", "G4 · Back"), ("BTN_EXTRA", "G5 · Forward"), ("BTN_FORWARD", "G6 · Sniper"),
-              ("BTN_BACK", "G7"), ("BTN_TASK", "G8"), ("BTN_0x118", "G9")]),
+              ("BTN_BACK", "G7"), ("BTN_TASK", "G8"), ("BTN_0x118", "G9"),
+              ("BTN_0x119", "G10 · Wheel left"), ("BTN_0x11a", "G11 · Wheel right")]),
 ]
 
 
