@@ -335,9 +335,29 @@ def gkeys_software_control(dev: HidppDevice, on: bool = True) -> None:
         dev.call(F_GKEY, 2, 1 if on else 0)
 
 
+F_MR_KEY = 0x8030
+
+
+def mkey_count(dev: HidppDevice) -> int:
+    """M1..Mn bank keys. Once G-keys are under software control the firmware stops
+    switching banks itself: M-key and MR presses then arrive as HID++ events (a bitmap in
+    params[0:2], little-endian, as for G-keys) and the host drives their LEDs."""
+    return dev.call(F_MKEYS, 0)[0] if dev.has(F_MKEYS) else 0
+
+
 def set_mkey_leds(dev: HidppDevice, mask: int) -> None:
     if dev.has(F_MKEYS):
         dev.call(F_MKEYS, 1, mask)
+
+
+def set_mr_led(dev: HidppDevice, on: bool) -> None:
+    if dev.has(F_MR_KEY):
+        dev.call(F_MR_KEY, 0, 1 if on else 0)
+
+
+def key_bitmap(params: bytes) -> int:
+    """Pressed-keys bitmap of a G-key, M-key or MR event."""
+    return int.from_bytes(params[:2], "little")
 
 
 # ---------------------------------------------------------------- mouse button spy (0x8110)
