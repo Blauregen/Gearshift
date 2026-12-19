@@ -1,0 +1,13 @@
+# Gearshift: give the logged-in user access to Logitech devices (no root needed).
+
+# HID++ over USB (wired devices and Lightspeed/Unifying/Bolt receivers)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
+# HID++ over Bluetooth
+SUBSYSTEM=="hidraw", KERNELS=="0005:046D:*", TAG+="uaccess"
+
+# Input event nodes of Logitech devices (button assignments grab these)
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", KERNELS=="0005:046D:*", TAG+="uaccess"
+
+# Virtual keyboard/mouse for assignments and macros
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

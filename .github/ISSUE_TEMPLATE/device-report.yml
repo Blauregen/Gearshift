@@ -1,0 +1,34 @@
+name: Device report
+description: A device isn't detected, or a feature doesn't work on it
+labels: [device]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: Model and how it's connected (receiver, cable, Bluetooth)
+      placeholder: G502 LIGHTSPEED via its receiver
+    validations: {required: true}
+  - type: input
+    id: distro
+    attributes:
+      label: Distro and desktop
+      placeholder: Bazzite (KDE Plasma 6) / Arch (Hyprland) / ...
+    validations: {required: true}
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+    validations: {required: true}
+  - type: textarea
+    id: probe
+    attributes:
+      label: Output of `gearshiftd --probe`
+      render: text
+    validations: {required: true}
+  - type: textarea
+    id: trace
+    attributes:
+      label: Trace (if a setting doesn't apply)
+      description: Run `GEARSHIFT_TRACE=1 gearshiftd -v 2>&1 | tee gs.log`, change the setting once, stop with Ctrl+C and paste gs.log.
+      render: text

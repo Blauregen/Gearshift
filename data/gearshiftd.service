@@ -1,0 +1,11 @@
+[Unit]
+Description=Gearshift - Logitech G device service
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/gearshiftd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

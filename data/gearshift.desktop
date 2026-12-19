@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Gearshift
+GenericName=Gaming Device Settings
+Comment=DPI, lighting, buttons, macros and per-game profiles for Logitech G devices
+Exec=gearshift
+Icon=gearshift
+Terminal=false
+Type=Application
+Categories=Settings;HardwareSettings;
+Keywords=logitech;mouse;keyboard;dpi;rgb;macro;

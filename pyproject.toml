@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gearshift"
+version = "0.4.1"
+description = "Logitech G device control for Linux: DPI, lighting, button assignments, macros and per-app profiles"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+readme = "README.md"
+authors = [{name = "dmahringer"}]
+keywords = ["logitech", "hidpp", "mouse", "keyboard", "dpi", "rgb", "macros", "linux"]
+dependencies = ["PySide6-Essentials>=6.5", "jeepney>=0.8"]
+
+[project.urls]
+Homepage = "https://github.com/dmahringer/gearshift"
+Issues = "https://github.com/dmahringer/gearshift/issues"
+
+[project.scripts]
+gearshiftd = "gearshift.daemon:main"
+
+[project.gui-scripts]
+gearshift = "gearshift.gui.app:main"
+
+[tool.setuptools.packages.find]
+include = ["gearshift*"]

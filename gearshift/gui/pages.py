@@ -1,0 +1,1015 @@
+"""Home, device (Lighting / Assignments / Sensitivity) and Profiles pages."""
+from __future__ import annotations
+
+import copy
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSlider,
+                               QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+
+from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
+from .widgets import (BatteryBadge, ColorField, DeviceArt, DpiTrack, KeyCapture, Swatch, icon,
+                      paint_device, pretty_key)
+
+
+def label(text, obj=None):
+    l = QLabel(text)
+    if obj:
+        l.setObjectName(obj)
+    return l
+
+
+def vbox(*widgets, margins=(0, 0, 0, 0), spacing=10):
+    w = QWidget(); l = QVBoxLayout(w); l.setContentsMargins(*margins); l.setSpacing(spacing)
+    for x in widgets:
+        if x == "stretch":
+            l.addStretch(1)
+        elif isinstance(x, int):
+            l.addSpacing(x)
+        else:
+            l.addWidget(x)
+    return w
+
+
+def hbox(*widgets, spacing=8):
+    w = QWidget(); l = QHBoxLayout(w); l.setContentsMargins(0, 0, 0, 0); l.setSpacing(spacing)
+    for x in widgets:
+        if x == "stretch":
+            l.addStretch(1)
+        else:
+            l.addWidget(x)
+    return w
+
+
+# ====================================================================== home
+
+
+class DeviceCard(QWidget):
+    clicked = Signal(str)
+
+    def __init__(self, dev: dict, glow: str):
+        super().__init__()
+        self.uid = dev["uid"]
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(300, 380)
+        l = QVBoxLayout(self); l.setContentsMargins(10, 10, 10, 10)
+        self.art = DeviceArt(dev.get("kind", "mouse"))
+        self.art.set_glow(glow)
+        name = label(dev["name"].upper(), "h1"); name.setAlignment(Qt.AlignCenter)
+        name.setStyleSheet("font-size:16px;")
+        name.setWordWrap(True)
+        self.batt = BatteryBadge(); self.batt.set_info(dev.get("battery"))
+        l.addWidget(self.art, 1)
+        l.addWidget(name)
+        l.addWidget(hbox("stretch", self.batt, "stretch"))
+        self._hover = False
+
+    def enterEvent(self, _):
+        self._hover = True; self.update()
+
+    def leaveEvent(self, _):
+        self._hover = False; self.update()
+
+    def paintEvent(self, _):
+        if self._hover:
+            p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(QColor(LINE), 1)); p.setBrush(QColor(255, 255, 255, 8))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 8, 8)
+
+    def mouseReleaseEvent(self, _):
+        self.clicked.emit(self.uid)
+
+
+class HomePage(QWidget):
+    open_device = Signal(str)
+
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        l = QVBoxLayout(self); l.setContentsMargins(40, 30, 40, 30)
+        self.row = QHBoxLayout(); self.row.setSpacing(30)
+        holder = QWidget(); holder.setLayout(self.row)
+        scroll = QScrollArea(); scroll.setWidget(holder); scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.empty = label("No Logitech devices found.\n\nPlug in a device or switch it on. If it's connected and "
+                           "still missing, check that the udev rule is installed (see README).", "muted")
+        self.empty.setAlignment(Qt.AlignCenter)
+        l.addWidget(self.empty, 1)
+        l.addWidget(scroll, 1)
+        self.scroll = scroll
+        store.status_changed.connect(self.rebuild)
+        store.config_changed.connect(self.rebuild)
+        store.offline_changed.connect(self._offline)
+        self._sig = None
+        self.rebuild()
+
+    def rebuild(self):
+        devs = self.store.status.get("devices", [])
+        sig = [(d["uid"], d["name"], str(d.get("battery")),
+                self._glow(d["uid"])) for d in devs]
+        if sig == self._sig:
+            return
+        self._sig = sig
+        while self.row.count():
+            it = self.row.takeAt(0)
+            w = it.widget()
+            if w:
+                w.setParent(None)
+                w.deleteLater()
+        self.row.addStretch(1)
+        for d in devs:
+            c = DeviceCard(d, self._glow(d["uid"]))
+            c.clicked.connect(self.open_device)
+            self.row.addWidget(c)
+        self.row.addStretch(1)
+        self.empty.setVisible(not devs)
+        self.scroll.setVisible(bool(devs))
+
+    def _offline(self, off):
+        self.empty.setText("Waiting for the Gearshift service…" if off else
+                           "No Logitech devices found.\n\nPlug in a device or switch it on. A wireless "
+                           "keyboard or mouse that's asleep shows up as soon as you press a key or move it.")
+
+    def _glow(self, uid):
+        prof = self.store.config["profiles"].get(self.store.profile, {})
+        s = prof.get("devices", {}).get(uid, {})
+        spec = s.get("lighting", {}).get("all") or {}
+        e = spec.get("effect", "onboard")
+        return "#333333" if e == "off" else ACCENT if e in ("onboard", "cycle") else spec.get("color", ACCENT)
+
+
+# ====================================================================== device page
+
+
+class DevicePage(QWidget):
+    back = Signal()
+
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        self.uid = None
+        l = QHBoxLayout(self); l.setContentsMargins(0, 0, 0, 0); l.setSpacing(0)
+        rail = QWidget(); rail.setObjectName("rail"); rail.setFixedWidth(64)
+        rl = QVBoxLayout(rail); rl.setContentsMargins(0, 8, 0, 8); rl.setSpacing(2)
+        back = QPushButton(); back.setObjectName("railbtn"); back.setIcon(icon("back")); back.setIconSize(QSize(24, 24))
+        back.setToolTip("Back to devices"); back.clicked.connect(self.back)
+        rl.addWidget(back); rl.addSpacing(14)
+        self.group = QButtonGroup(self)
+        self.stack = QStackedWidget()
+        self.views = {
+            "light": LightingView(store), "assign": AssignView(store), "dpi": SensitivityView(store),
+        }
+        self.buttons = {}
+        for key, tip in (("light", "Lighting"), ("assign", "Assignments"), ("dpi", "Sensitivity")):
+            b = QPushButton(); b.setObjectName("railbtn"); b.setCheckable(True)
+            b.setIcon(icon(key)); b.setIconSize(QSize(26, 26)); b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, k=key: self.show_view(k))
+            self.group.addButton(b); rl.addWidget(b)
+            self.buttons[key] = b
+            self.stack.addWidget(self.views[key])
+        rl.addStretch(1)
+        l.addWidget(rail); l.addWidget(self.stack, 1)
+
+    def open(self, uid):
+        self.uid = uid
+        dev = self.store.device(uid) or {}
+        avail = {"light": bool(dev.get("zones")), "assign": True, "dpi": bool(dev.get("dpi"))}
+        for k, b in self.buttons.items():
+            b.setVisible(avail[k])
+        for v in self.views.values():
+            v.load(uid)
+        first = next(k for k in ("dpi", "assign", "light") if avail[k]) if dev.get("kind") == "mouse" \
+            else next(k for k in ("light", "assign", "dpi") if avail[k])
+        self.show_view(first)
+
+    def show_view(self, key):
+        self.buttons[key].setChecked(True)
+        self.stack.setCurrentWidget(self.views[key])
+
+
+class SidePanel(QWidget):
+    def __init__(self, title):
+        super().__init__()
+        self.setObjectName("panel"); self.setFixedWidth(370)
+        self.lay = QVBoxLayout(self); self.lay.setContentsMargins(22, 22, 22, 22); self.lay.setSpacing(12)
+        self.lay.addWidget(label(title, "h1"))
+
+
+# ---------------------------------------------------------------------- lighting
+
+EFFECT_LABELS = {"onboard": "Device default (its own lighting)", "fixed": "Fixed", "breathing": "Breathing", "cycle": "Color cycle",
+                 "pulse": "Pulse", "ripple": "Ripple", "off": "Off"}
+SWATCHES = ["#FFFFFF", "#FF2A2A", "#FF8A00", "#FFD400", "#3DFF6E", "#00B4FF", "#3D5AFE", "#B14DFF", "#FF3DAE"]
+
+
+class LightingView(QWidget):
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        self.uid = None
+        self.zone_key = "all"
+        self._loading = False
+        l = QHBoxLayout(self); l.setContentsMargins(0, 0, 0, 0); l.setSpacing(0)
+        p = SidePanel("LIGHTING")
+        p.lay.addWidget(label("ZONE", "h2"))
+        self.zones = QComboBox(); p.lay.addWidget(self.zones)
+        p.lay.addWidget(label("EFFECT", "h2"))
+        self.effect = QComboBox(); p.lay.addWidget(self.effect)
+        self.color_box = vbox(label("COLOR", "h2"), spacing=8)
+        self.field = ColorField(); self.color_box.layout().addWidget(self.field)
+        self.hex = QLineEdit(); self.hex.setMaxLength(7); self.hex.setFixedWidth(110)
+        sw = QWidget(); swl = QHBoxLayout(sw); swl.setContentsMargins(0, 0, 0, 0); swl.setSpacing(4)
+        for c in SWATCHES:
+            s = Swatch(c); s.clicked.connect(self._swatch); swl.addWidget(s)
+        swl.addStretch(1)
+        self.color_box.layout().addWidget(hbox(label("HEX", "muted"), self.hex, "stretch"))
+        self.color_box.layout().addWidget(sw)
+        p.lay.addWidget(self.color_box)
+        self.speed = QSlider(Qt.Horizontal); self.speed.setRange(1000, 20000); self.speed.setInvertedAppearance(True)
+        self.bright = QSlider(Qt.Horizontal); self.bright.setRange(1, 100)
+        self.speed_box = vbox(label("SPEED", "h2"), self.speed, spacing=6)
+        self.bright_box = vbox(label("BRIGHTNESS", "h2"), self.bright, spacing=6)
+        p.lay.addWidget(self.speed_box); p.lay.addWidget(self.bright_box)
+        p.lay.addStretch(1)
+        self.art = DeviceArt()
+        l.addWidget(p); l.addWidget(self.art, 1)
+        self.zones.currentIndexChanged.connect(self._zone)
+        self.effect.currentIndexChanged.connect(self._changed)
+        self.field.picked.connect(self._picked)
+        self.hex.editingFinished.connect(self._hex)
+        self.speed.valueChanged.connect(self._changed)
+        self.bright.valueChanged.connect(self._changed)
+
+    def load(self, uid):
+        self.uid = uid
+        dev = self.store.device(uid) or {}
+        self.art.kind = dev.get("kind", "mouse")
+        self._loading = True
+        self.zones.clear()
+        self.zones.addItem("All zones", "all")
+        for z in dev.get("zones", []):
+            self.zones.addItem(z["location"].title(), str(z["index"]))
+        effects = []
+        for z in dev.get("zones", []):
+            for e in z["effects"]:
+                if e in EFFECT_LABELS and e not in effects:
+                    effects.append(e)
+        self.effect.clear()
+        self.effect.addItem(EFFECT_LABELS["onboard"], "onboard")
+        for e in ["fixed", "breathing", "cycle", "pulse", "ripple", "off"]:
+            if e in effects or (not effects and e in ("fixed", "off")):
+                self.effect.addItem(EFFECT_LABELS[e], e)
+        self._loading = False
+        self.zone_key = "all"
+        self._show()
+
+    def _spec(self, create=False):
+        light = self.store.settings(self.uid)["lighting"]
+        if self.zone_key not in light:
+            if not create:
+                return light.get("all") or {"effect": "onboard", "color": ACCENT, "period": 3000, "brightness": 100}
+            light[self.zone_key] = copy.deepcopy(light.get("all") or {"effect": "onboard", "color": ACCENT,
+                                                                      "period": 3000, "brightness": 100})
+        return light[self.zone_key]
+
+    def _show(self):
+        s = self._spec()
+        self._loading = True
+        i = self.effect.findData(s.get("effect", "fixed")); self.effect.setCurrentIndex(max(0, i))
+        self.field.set_color(QColor(s.get("color", ACCENT)))
+        self.hex.setText(s.get("color", ACCENT).upper())
+        self.speed.setValue(int(s.get("period", 3000)))
+        self.bright.setValue(int(s.get("brightness", 100)))
+        self._loading = False
+        self._visibility()
+        self._glow(s)
+
+    def _glow(self, s):
+        e = s.get("effect", "onboard")
+        self.art.set_glow("#2A2A2A" if e == "off" else ACCENT if e in ("onboard", "cycle") else s.get("color", ACCENT))
+
+    def _visibility(self):
+        e = self.effect.currentData()
+        self.color_box.setVisible(e in ("fixed", "breathing", "pulse", "ripple"))
+        self.speed_box.setVisible(e in ("breathing", "cycle", "ripple"))
+        self.bright_box.setVisible(e in ("breathing", "cycle"))
+
+    def _zone(self):
+        if self._loading:
+            return
+        self.zone_key = self.zones.currentData() or "all"
+        self._show()
+
+    def _swatch(self, c):
+        self.field.set_color(c); self._picked(c)
+
+    def _picked(self, c: QColor):
+        self.hex.setText(c.name().upper()); self._changed()
+
+    def _hex(self):
+        c = QColor(self.hex.text())
+        if c.isValid():
+            self.field.set_color(c); self._changed()
+
+    def _changed(self):
+        if self._loading or not self.uid:
+            return
+        s = self._spec(create=True)
+        s.update(effect=self.effect.currentData() or "fixed", color=self.hex.text().upper() or ACCENT,
+                 period=self.speed.value(), brightness=self.bright.value())
+        light = self.store.settings(self.uid)["lighting"]
+        if self.zone_key == "all":   # 'all' overrides per-zone settings
+            for k in [k for k in light if k != "all"]:
+                del light[k]
+        if s["effect"] == "onboard":   # nothing to control: forget it so the device keeps its own
+            light.pop(self.zone_key, None)
+        self._visibility()
+        self._glow(s)
+        self.store.call("preview_lighting", uid=self.uid, lighting=self.store.settings(self.uid)["lighting"])
+        self.store.commit()
+
+
+# ---------------------------------------------------------------------- assignments
+
+COMMANDS = [
+    ("Copy", ["KEY_LEFTCTRL", "KEY_C"]), ("Paste", ["KEY_LEFTCTRL", "KEY_V"]), ("Cut", ["KEY_LEFTCTRL", "KEY_X"]),
+    ("Undo", ["KEY_LEFTCTRL", "KEY_Z"]), ("Redo", ["KEY_LEFTCTRL", "KEY_LEFTSHIFT", "KEY_Z"]),
+    ("Select all", ["KEY_LEFTCTRL", "KEY_A"]), ("Save", ["KEY_LEFTCTRL", "KEY_S"]),
+    ("Find", ["KEY_LEFTCTRL", "KEY_F"]), ("New tab", ["KEY_LEFTCTRL", "KEY_T"]),
+    ("Close tab", ["KEY_LEFTCTRL", "KEY_W"]), ("Reopen tab", ["KEY_LEFTCTRL", "KEY_LEFTSHIFT", "KEY_T"]),
+    ("Next tab", ["KEY_LEFTCTRL", "KEY_TAB"]), ("Browser back", ["KEY_BACK"]), ("Browser forward", ["KEY_FORWARD"]),
+    ("Escape", ["KEY_ESC"]), ("Enter", ["KEY_ENTER"]), ("Delete", ["KEY_DELETE"]),
+    ("Screenshot (Print)", ["KEY_SYSRQ"]), ("Push-to-talk (F13)", ["KEY_F13"]),
+]
+SYSTEM = [
+    ("Left click", {"type": "mouse", "button": "BTN_LEFT"}),
+    ("Right click", {"type": "mouse", "button": "BTN_RIGHT"}),
+    ("Middle click", {"type": "mouse", "button": "BTN_MIDDLE"}),
+    ("Back", {"type": "mouse", "button": "BTN_SIDE"}),
+    ("Forward", {"type": "mouse", "button": "BTN_EXTRA"}),
+    ("DPI up", {"type": "dpi_up"}), ("DPI down", {"type": "dpi_down"}),
+    ("DPI cycle", {"type": "dpi_cycle"}), ("DPI shift (sniper)", {"type": "dpi_shift"}),
+    ("G-Shift", {"type": "gshift"}), ("Cycle profile", {"type": "profile_cycle"}),
+    ("Play / Pause", {"type": "media", "key": "KEY_PLAYPAUSE"}),
+    ("Next track", {"type": "media", "key": "KEY_NEXTSONG"}),
+    ("Previous track", {"type": "media", "key": "KEY_PREVIOUSSONG"}),
+    ("Volume up", {"type": "media", "key": "KEY_VOLUMEUP"}),
+    ("Volume down", {"type": "media", "key": "KEY_VOLUMEDOWN"}),
+    ("Mute", {"type": "media", "key": "KEY_MUTE"}),
+    ("Disable", {"type": "disabled"}),
+]
+BUTTON_LABELS = {"BTN_LEFT": "Left click", "BTN_RIGHT": "Right click", "BTN_MIDDLE": "Wheel click",
+                 "BTN_SIDE": "Back", "BTN_EXTRA": "Forward"}
+MOUSE_BASE = ["BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE", "BTN_SIDE", "BTN_EXTRA"]
+POINTER_KEYS = {"BTN_LEFT", "BTN_RIGHT"}   # used to click the UI itself: never auto-selected
+
+
+def _code(name: str) -> int:
+    try:
+        from ..remap import code_of
+        return code_of(name)
+    except Exception:
+        return 0xFFFF
+
+
+def button_list(dev: dict, assigned: set[str]) -> list[str]:
+    """Only buttons that really exist: the standard five on a mouse, G-keys on a keyboard,
+    plus anything that has been pressed (seen) or already has an assignment."""
+    caps = [n for n in dev.get("button_names", []) if isinstance(n, str)]
+    seen = [n for n in dev.get("seen_buttons", []) if isinstance(n, str)]
+    gkeys = [f"G{i + 1}" for i in range(dev.get("gkeys", 0) or 0)]
+    names: list[str] = []
+    if dev.get("kind") not in ("keyboard", "numpad", "headset"):
+        names += [n for n in MOUSE_BASE if n in caps or not caps]
+    names += gkeys
+    extra = [n for n in dict.fromkeys(seen + sorted(assigned))
+             if n not in names and (n.startswith(("BTN_", "KEY_", "CID_")) or n in gkeys)]
+    names += sorted(extra, key=lambda n: (not n.startswith("BTN_"), _code(n)))
+    return names
+
+
+def describe(action: dict | None, macros: dict) -> str:
+    if not action or action.get("type", "default") == "default":
+        return "Default"
+    t = action["type"]
+    if t == "key":
+        for name, keys in COMMANDS:
+            if keys == action.get("keys"):
+                return name
+        return " + ".join(pretty_key(k) for k in action.get("keys", []))
+    if t == "macro":
+        return f"Macro: {action.get('macro')}"
+    if t == "command":
+        return f"Run: {action.get('cmd', '')[:24]}"
+    for name, a in SYSTEM:
+        if a == action:
+            return name
+    return t
+
+
+class ButtonRow(QPushButton):
+    def __init__(self, name):
+        super().__init__()
+        self.name = name
+        self.setObjectName("flat"); self.setCheckable(True)
+        self.setMinimumWidth(320)
+
+    def set_text(self, assigned):
+        btn = BUTTON_LABELS.get(self.name) or pretty_key(self.name)
+        self.setText(f"{btn}\n{assigned}")
+
+
+class AssignArt(DeviceArt):
+    """Device drawing with a marker on the selected button."""
+    def __init__(self):
+        super().__init__()
+        self.selected = None
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if self.selected in self.anchors:
+            p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+            pt = self.anchors[self.selected]
+            p.setPen(QPen(QColor(ACCENT), 2)); p.setBrush(QColor(0, 180, 255, 60))
+            p.drawEllipse(pt, 12, 12)
+
+
+class AssignView(QWidget):
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        self.uid = None
+        self.button = None
+        self.shift = False
+        l = QHBoxLayout(self); l.setContentsMargins(0, 0, 0, 0); l.setSpacing(0)
+        p = SidePanel("ASSIGNMENTS")
+        tabs = QWidget(); tl = QHBoxLayout(tabs); tl.setContentsMargins(0, 0, 0, 0); tl.setSpacing(12)
+        self.tabgroup = QButtonGroup(self)
+        self.pages = QStackedWidget()
+        for i, name in enumerate(("COMMANDS", "KEYS", "ACTIONS", "MACROS", "SYSTEM")):
+            b = QPushButton(name); b.setObjectName("tab"); b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=i: self.pages.setCurrentIndex(k))
+            self.tabgroup.addButton(b, i); tl.addWidget(b)
+        tl.addStretch(1)
+        self.tabgroup.button(0).setChecked(True)
+        p.lay.addWidget(tabs)
+        # commands
+        self.cmd_list = QListWidget()
+        for name, keys in COMMANDS:
+            it = QListWidgetItem(name); it.setData(Qt.UserRole, {"type": "key", "keys": keys}); self.cmd_list.addItem(it)
+        self.cmd_list.itemClicked.connect(lambda it: self.assign(it.data(Qt.UserRole)))
+        self.pages.addWidget(self.cmd_list)
+        # keys
+        cap = KeyCapture(); cap.captured.connect(lambda keys: self.assign({"type": "key", "keys": keys}))
+        self.pages.addWidget(vbox(label("Record a keystroke or key combination. Keys are stored by "
+                                        "physical position, so your German layout works.", "muted"),
+                                  cap, "stretch"))
+        self.pages.widget(1).findChild(QLabel).setWordWrap(True)
+        # actions (run a command / app)
+        self.cmd_edit = QLineEdit(); self.cmd_edit.setPlaceholderText("e.g. obs, spotify, hyprctl dispatch ...")
+        run = QPushButton("ASSIGN COMMAND"); run.setObjectName("primary")
+        run.clicked.connect(lambda: self.cmd_edit.text().strip() and
+                            self.assign({"type": "command", "cmd": self.cmd_edit.text().strip()}))
+        self.pages.addWidget(vbox(label("Launch an app or run a shell command when pressed.", "muted"),
+                                  self.cmd_edit, run, "stretch"))
+        # macros
+        self.macro_list = QListWidget()
+        self.macro_list.itemClicked.connect(lambda it: self.assign({"type": "macro", "macro": it.text()}))
+        new = QPushButton("+  CREATE NEW MACRO"); new.clicked.connect(self.new_macro)
+        edit = QPushButton("EDIT"); edit.clicked.connect(self.edit_macro)
+        self.pages.addWidget(vbox(new, self.macro_list, edit))
+        # system
+        self.sys_list = QListWidget()
+        for name, a in SYSTEM:
+            it = QListWidgetItem(name); it.setData(Qt.UserRole, a); self.sys_list.addItem(it)
+        self.sys_list.itemClicked.connect(lambda it: self.assign(it.data(Qt.UserRole)))
+        self.pages.addWidget(self.sys_list)
+        p.lay.addWidget(self.pages, 1)
+        reset = QPushButton("RESTORE DEFAULT"); reset.clicked.connect(lambda: self.assign({"type": "default"}))
+        p.lay.addWidget(reset)
+
+        right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(30, 20, 30, 20)
+        self.mode = QButtonGroup(self)
+        bd = QPushButton("DEFAULT"); bs = QPushButton("G-SHIFT")
+        for i, b in enumerate((bd, bs)):
+            b.setCheckable(True); self.mode.addButton(b, i)
+        bd.setChecked(True)
+        self.mode.idClicked.connect(self._mode)
+        self.warn = label("", "muted"); self.warn.setWordWrap(True)
+        self.hint = label("", "muted"); self.hint.setAlignment(Qt.AlignCenter)
+        rl.addWidget(hbox("stretch", bd, bs, "stretch", spacing=0))
+        rl.addWidget(self.hint)
+        rl.addWidget(self.warn)
+        body = QHBoxLayout()
+        self.art = AssignArt()
+        self.rows_box = QVBoxLayout(); self.rows_box.setSpacing(2)
+        rows = QWidget(); rows.setLayout(self.rows_box)
+        rs = QScrollArea(); rs.setWidget(rows); rs.setWidgetResizable(True); rs.setFixedWidth(340)
+        body.addWidget(self.art, 1); body.addWidget(rs)
+        rl.addLayout(body, 1)
+        l.addWidget(p); l.addWidget(right, 1)
+        self.rowgroup = QButtonGroup(self)
+        store.config_changed.connect(self._refresh_macros)
+        # press-a-button-to-select: poll the daemon while this page is visible
+        from PySide6.QtCore import QTimer
+        self._poll = QTimer(self, interval=150)
+        self._poll.timeout.connect(self._poll_press)
+        self._seq = None
+        self.names = []
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._seq = None
+        self._poll.start()
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self._poll.stop()
+
+    def _poll_press(self):
+        if not self.uid:
+            return
+        r = self.store.call("poll_button")
+        if not isinstance(r, dict) or "seq" not in r:
+            return
+        if self._seq is None:                # first poll: ignore presses from before
+            self._seq = r["seq"]
+            return
+        if r["seq"] == self._seq:
+            return
+        self._seq = r["seq"]
+        name = r.get("name")
+        if r.get("uid") != self.uid or not name or name in POINTER_KEYS:
+            return
+        from PySide6.QtWidgets import QApplication
+        if name.startswith("KEY_") and isinstance(QApplication.focusWidget(), QLineEdit):
+            return                           # typing into a text field, not picking a key
+        if name not in self.names:
+            self.load(self.uid, keep=name)
+        self.select(name)
+
+    def load(self, uid, keep=None):
+        self.uid = uid
+        dev = self.store.device(uid) or {}
+        self.art.kind = dev.get("kind", "mouse")
+        while self.rows_box.count():
+            it = self.rows_box.takeAt(0)
+            w = it.widget()
+            if w:
+                w.setParent(None)
+                w.deleteLater()
+        for b in self.rowgroup.buttons():
+            self.rowgroup.removeButton(b)
+        s = self.store.settings(uid) if uid else {}
+        assigned = set(s.get("assignments", {})) | set(s.get("assignments_shift", {}))
+        if keep:
+            dev = dict(dev, seen_buttons=list(dev.get("seen_buttons", [])) + [keep])
+        names = button_list(dev, assigned)
+        self.names = names
+        kb = dev.get("kind") in ("keyboard", "numpad")
+        self.hint.setText("Press a G-key or any key on the keyboard to select it" if kb else
+                          "Press a button on your mouse to select it — new buttons are added automatically")
+        for n in names:
+            r = ButtonRow(n); r.clicked.connect(lambda _=False, n=n: self.select(n))
+            self.rowgroup.addButton(r); self.rows_box.addWidget(r)
+        self.rows_box.addStretch(1)
+        self.warn.setText("" if self.store.status.get("remap", True) else
+                          "Button remapping is off: the daemon has no access to /dev/uinput (see README).")
+        self._refresh_rows()
+        self._refresh_macros()
+        if keep:
+            self.select(keep)
+        elif names:
+            self.select(names[min(3, len(names) - 1)])
+
+    def _table(self):
+        s = self.store.settings(self.uid)
+        return s["assignments_shift" if self.shift else "assignments"]
+
+    def _mode(self, i):
+        self.shift = i == 1
+        self._refresh_rows()
+
+    def _refresh_rows(self):
+        if not self.uid:
+            return
+        t = self._table()
+        for r in self.rowgroup.buttons():
+            r.set_text(describe(t.get(r.name), self.store.config.get("macros", {})))
+
+    def _refresh_macros(self):
+        self.macro_list.clear()
+        for name in self.store.config.get("macros", {}):
+            self.macro_list.addItem(name)
+
+    def select(self, name):
+        self.button = name
+        for r in self.rowgroup.buttons():
+            r.setChecked(r.name == name)
+        self.art.selected = name; self.art.update()
+
+    def assign(self, action):
+        if not self.uid or not self.button:
+            return
+        t = self._table()
+        if action.get("type") == "default":
+            t.pop(self.button, None)
+        else:
+            if self.button == "BTN_LEFT" and action.get("type") not in ("mouse",) and not self.shift:
+                if QMessageBox.question(self, "Remap left click?",
+                                        "You're about to change your left mouse button. Continue?") != QMessageBox.Yes:
+                    return
+            t[self.button] = copy.deepcopy(action)
+        self._refresh_rows()
+        self.store.commit()
+
+    def new_macro(self):
+        dlg = MacroEditor(self, "", {"mode": "once", "steps": []})
+        if dlg.exec() and dlg.name:
+            self.store.config.setdefault("macros", {})[dlg.name] = dlg.macro
+            self.store.commit()
+            self.assign({"type": "macro", "macro": dlg.name})
+
+    def edit_macro(self):
+        it = self.macro_list.currentItem()
+        if not it:
+            return
+        old = it.text()
+        dlg = MacroEditor(self, old, copy.deepcopy(self.store.config["macros"][old]))
+        if dlg.exec():
+            macros = self.store.config["macros"]
+            if dlg.deleted:
+                macros.pop(old, None)
+            elif dlg.name:
+                macros.pop(old, None); macros[dlg.name] = dlg.macro
+            self.store.commit()
+
+
+class MacroEditor(QDialog):
+    MODES = [("once", "No repeat"), ("while_held", "Repeat while holding"), ("toggle", "Toggle")]
+
+    def __init__(self, parent, name, macro):
+        super().__init__(parent)
+        self.setWindowTitle("Macro"); self.resize(460, 560)
+        self.macro, self.name, self.deleted = macro, name, False
+        l = QVBoxLayout(self); l.setSpacing(10)
+        self.name_edit = QLineEdit(name); self.name_edit.setPlaceholderText("Macro name")
+        self.mode = QComboBox()
+        for k, v in self.MODES:
+            self.mode.addItem(v, k)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(macro.get("mode", "once"))))
+        self.steps = QListWidget()
+        self.rec = KeyRecorder(); self.rec.step.connect(self._add)
+        self.delay = QSpinBox(); self.delay.setRange(0, 10000); self.delay.setValue(50); self.delay.setSuffix(" ms")
+        add_delay = QPushButton("+ DELAY"); add_delay.clicked.connect(lambda: self._add({"delay": self.delay.value()}))
+        self.auto_delay = QCheckBox("Record delays"); self.auto_delay.setChecked(True)
+        self.rec.record_delays = True
+        self.auto_delay.toggled.connect(lambda v: setattr(self.rec, "record_delays", v))
+        rm = QPushButton("REMOVE STEP"); rm.clicked.connect(lambda: self.steps.takeItem(self.steps.currentRow()))
+        clear = QPushButton("CLEAR"); clear.clicked.connect(self.steps.clear)
+        save = QPushButton("SAVE"); save.setObjectName("primary"); save.clicked.connect(self._save)
+        delete = QPushButton("DELETE MACRO"); delete.clicked.connect(self._delete); delete.setVisible(bool(name))
+        l.addWidget(label("MACRO", "h1"))
+        l.addWidget(self.name_edit)
+        l.addWidget(label("REPEAT", "h2")); l.addWidget(self.mode)
+        l.addWidget(label("RECORD", "h2")); l.addWidget(self.rec); l.addWidget(self.auto_delay)
+        l.addWidget(label("STEPS", "h2")); l.addWidget(self.steps, 1)
+        l.addWidget(hbox(self.delay, add_delay, rm, clear))
+        l.addWidget(hbox(delete, "stretch", save))
+        for st in macro.get("steps", []):
+            self._add(st)
+
+    def _add(self, st):
+        if "delay" in st:
+            txt = f"⏱  {st['delay']} ms"
+        else:
+            k = next(iter(st)); txt = {"down": "↓ ", "up": "↑ ", "tap": "⇅ ", "cmd": "▶ "}[k] + pretty_key(st[k])
+        it = QListWidgetItem(txt); it.setData(Qt.UserRole, st); self.steps.addItem(it)
+        self.steps.scrollToBottom()
+
+    def _save(self):
+        self.name = self.name_edit.text().strip()
+        if not self.name:
+            return
+        self.macro = {"mode": self.mode.currentData(),
+                      "steps": [self.steps.item(i).data(Qt.UserRole) for i in range(self.steps.count())]}
+        self.accept()
+
+    def _delete(self):
+        self.deleted = True; self.accept()
+
+
+class KeyRecorder(KeyCapture):
+    """Records key down/up events with timing into macro steps."""
+    step = Signal(dict)
+
+    def __init__(self):
+        super().__init__()
+        self.setPlaceholderText("Click here and type to record")
+        self.record_delays = True
+        self._t = None
+
+    def _delay(self):
+        import time
+        now = time.monotonic()
+        if self._t is not None and self.record_delays:
+            self.step.emit({"delay": int((now - self._t) * 1000)})
+        self._t = now
+
+    def keyPressEvent(self, ev):
+        from .widgets import evdev_name
+        if ev.isAutoRepeat():
+            return
+        n = evdev_name(ev.nativeScanCode())
+        if n:
+            self._delay(); self.step.emit({"down": n}); self.setText(f"recording… {pretty_key(n)}")
+
+    def keyReleaseEvent(self, ev):
+        from .widgets import evdev_name
+        if ev.isAutoRepeat():
+            return
+        n = evdev_name(ev.nativeScanCode())
+        if n:
+            self._delay(); self.step.emit({"up": n})
+
+    def focusOutEvent(self, ev):
+        self._t = None; self.setText(""); super().focusOutEvent(ev)
+
+
+# ---------------------------------------------------------------------- sensitivity
+
+
+class SensitivityView(QWidget):
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        self.uid = None
+        l = QVBoxLayout(self); l.setContentsMargins(50, 30, 50, 30); l.setSpacing(16)
+        l.addWidget(label("SENSITIVITY (DPI)", "h1"))
+        self.big = label("1,600", "big"); self.big.setAlignment(Qt.AlignCenter)
+        cap = label("DEFAULT DPI", "h2"); cap.setAlignment(Qt.AlignCenter)
+        self.track = DpiTrack()
+        add = QPushButton("+  ADD LEVEL"); add.clicked.connect(self.add_level)
+        rem = QPushButton("REMOVE LEVEL"); rem.clicked.connect(self.remove_level)
+        hint = label("Drag a marker to change it · click a marker to make it the default level", "muted")
+        self.shift = QSpinBox(); self.shift.setRange(50, 25600); self.shift.setSingleStep(50); self.shift.setSuffix(" DPI")
+        self.rate = QComboBox()
+        l.addWidget(self.big); l.addWidget(cap); l.addSpacing(10)
+        l.addWidget(self.track)
+        l.addWidget(hbox(add, rem, "stretch", hint))
+        grid = QGridLayout(); grid.setHorizontalSpacing(30); grid.setVerticalSpacing(8)
+        grid.addWidget(label("DPI SHIFT", "h2"), 0, 0); grid.addWidget(label("REPORT RATE", "h2"), 0, 1)
+        grid.addWidget(self.shift, 1, 0); grid.addWidget(self.rate, 1, 1)
+        grid.addWidget(label("Speed while a button set to 'DPI shift' is held", "muted"), 2, 0)
+        grid.addWidget(label("How often the mouse reports to the computer", "muted"), 2, 1)
+        gw = QWidget(); gw.setLayout(grid); gw.setMaximumWidth(700)
+        l.addSpacing(16); l.addWidget(gw); l.addStretch(1)
+        self.track.changed.connect(self._levels)
+        self.track.dragging.connect(lambda dpi: (self.big.setText(f"{dpi:,}"),
+                                                 self.store.call("preview_dpi", uid=self.uid, dpi=dpi)))
+        self.shift.valueChanged.connect(self._shift)
+        self.rate.currentIndexChanged.connect(self._rate)
+        self._loading = False
+
+    def load(self, uid):
+        self.uid = uid
+        dev = self.store.device(uid) or {}
+        d = dev.get("dpi") or {}
+        if d.get("values"):
+            self.track.set_range(min(d["values"]), max(d["values"]), 50)
+        elif d:
+            self.track.set_range(d["min"], d["max"], d["step"] or 50)
+        s = self.store.settings(uid)
+        self._loading = True
+        self.track.set_levels(s["dpi_levels"], min(s["dpi_index"], len(s["dpi_levels"]) - 1), s["dpi_shift"])
+        self.shift.setValue(s["dpi_shift"])
+        self.rate.clear()
+        for hz in dev.get("report_rates", []):
+            self.rate.addItem(f"{hz} Hz  ({1000 / hz:g} ms)", hz)
+        self.rate.setEnabled(bool(dev.get("report_rates")))
+        self.rate.setCurrentIndex(max(0, self.rate.findData(s["report_rate"])))
+        self._loading = False
+        self.big.setText(f"{s['dpi_levels'][self.track.default]:,}")
+
+    def _levels(self, levels, default):
+        s = self.store.settings(self.uid)
+        s["dpi_levels"], s["dpi_index"] = levels, default
+        self.big.setText(f"{levels[default]:,}")
+        self.store.commit()
+
+    def add_level(self):
+        lv = self.track.levels
+        if len(lv) >= 5:
+            return
+        new = min(self.track.hi, (lv[-1] if lv else 400) + 800)
+        lv.append(new); self.track.update(); self._levels(sorted(lv), self.track.default)
+
+    def remove_level(self):
+        lv = self.track.levels
+        if len(lv) <= 1:
+            return
+        lv.pop(); self.track.default = min(self.track.default, len(lv) - 1)
+        self.track.update(); self._levels(lv, self.track.default)
+
+    def _shift(self, v):
+        if self._loading:
+            return
+        self.store.settings(self.uid)["dpi_shift"] = v
+        self.track.shift = v; self.track.update()
+        self.store.commit()
+
+    def _rate(self):
+        if self._loading or self.rate.currentData() is None:
+            return
+        self.store.settings(self.uid)["report_rate"] = self.rate.currentData()
+        self.store.commit()
+
+
+# ====================================================================== profiles
+
+
+class ProfilesPage(QWidget):
+    back = Signal()
+
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+        l = QHBoxLayout(self); l.setContentsMargins(0, 0, 0, 0); l.setSpacing(0)
+        p = SidePanel("GAMES & APPLICATIONS")
+        self.list = QListWidget(); self.list.currentItemChanged.connect(self._select)
+        add = QPushButton("+  ADD GAME OR APPLICATION"); add.setObjectName("primary"); add.clicked.connect(self.add_app)
+        p.lay.addWidget(add); p.lay.addWidget(self.list, 1)
+        done = QPushButton("DONE"); done.clicked.connect(self.back); p.lay.addWidget(done)
+
+        right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(40, 30, 40, 30); rl.setSpacing(12)
+        self.title = label("", "h1")
+        self.active = label("", "muted")
+        self.persist = QCheckBox("Persistent profile — always use this profile and ignore app switching")
+        self.persist.toggled.connect(self._persist)
+        self.edit_btn = QPushButton("EDIT THIS PROFILE"); self.edit_btn.setObjectName("primary")
+        self.edit_btn.clicked.connect(self._edit)
+        self.apps = QListWidget(); self.apps.setMaximumHeight(200)
+        add_pat = QPushButton("+ ADD WINDOW MATCH"); add_pat.clicked.connect(self.add_pattern)
+        rm_pat = QPushButton("REMOVE"); rm_pat.clicked.connect(self.remove_pattern)
+        self.rename = QPushButton("RENAME"); self.rename.clicked.connect(self._rename)
+        self.dup = QPushButton("DUPLICATE"); self.dup.clicked.connect(self._duplicate)
+        self.delete = QPushButton("DELETE"); self.delete.clicked.connect(self._delete)
+        self.apps_box = vbox(label("ACTIVATES WHEN THESE WINDOWS ARE FOCUSED", "h2"), self.apps,
+                             hbox(add_pat, rm_pat, "stretch"),
+                             label("Matches the window class on Hyprland and KDE, or the running game "
+                                   "elsewhere (Game Mode, GNOME). Steam games are steam_app_<id>, wildcards like "
+                                   "steam_app_* work. Prefix with title: to match the window title with a regex.", "muted"))
+        self.apps_box.findChildren(QLabel)[-1].setWordWrap(True)
+        rl.addWidget(self.title); rl.addWidget(self.active); rl.addWidget(self.edit_btn, 0, Qt.AlignLeft)
+        rl.addSpacing(10); rl.addWidget(self.apps_box)
+        rl.addWidget(self.persist)
+        rl.addWidget(hbox(self.rename, self.dup, self.delete, "stretch")); rl.addStretch(1)
+        l.addWidget(p); l.addWidget(right, 1)
+        store.config_changed.connect(self.refresh)
+        store.status_changed.connect(self._status)
+        self.refresh()
+
+    def refresh(self):
+        cur = self.list.currentItem().text() if self.list.currentItem() else self.store.profile
+        self.list.blockSignals(True)
+        self.list.clear()
+        default = self.store.config["default_profile"]
+        for name in self.store.config["profiles"]:
+            it = QListWidgetItem(("◆  " if name == default else "    ") + name)
+            it.setData(Qt.UserRole, name)
+            self.list.addItem(it)
+        self.list.blockSignals(False)
+        for i in range(self.list.count()):
+            if self.list.item(i).data(Qt.UserRole) == cur.strip("◆ ").strip():
+                self.list.setCurrentRow(i)
+                break
+        else:
+            self.list.setCurrentRow(0)
+        self._select()
+
+    def _name(self):
+        it = self.list.currentItem()
+        return it.data(Qt.UserRole) if it else None
+
+    def _status(self):
+        det = {"hyprland": "Hyprland", "kwin": "KDE Plasma", "games": "running games"}.get(
+            self.store.status.get("app_detection"), "—")
+        self.active.setText(f"Active now: {self.store.status.get('profile')}   ·   in front: "
+                            f"{self.store.status.get('window', {}).get('class') or '—'}   ·   detecting via {det}")
+
+    def _select(self, *_):
+        name = self._name()
+        if not name:
+            return
+        is_default = name == self.store.config["default_profile"]
+        self.title.setText(name.upper() + ("   (DEFAULT)" if is_default else ""))
+        self.apps_box.setVisible(not is_default)
+        self.delete.setEnabled(not is_default)
+        self.persist.blockSignals(True)
+        self.persist.setChecked(self.store.config.get("locked_profile") == name)
+        self.persist.blockSignals(False)
+        self.apps.clear()
+        for pat in self.store.config["profiles"][name].get("apps", []):
+            self.apps.addItem(pat)
+        self._status()
+
+    def _edit(self):
+        self.store.edit_profile = self._name()
+        self.store.commit()
+        self.back.emit()
+
+    def _persist(self, on):
+        self.store.config["locked_profile"] = self._name() if on else None
+        self.store.commit()
+
+    def add_app(self):
+        dlg = WindowPicker(self, self.store)
+        if dlg.exec() and dlg.pattern:
+            name = dlg.display or dlg.pattern
+            base = name; n = 2
+            while name in self.store.config["profiles"]:
+                name = f"{base} {n}"; n += 1
+            default = self.store.config["profiles"][self.store.config["default_profile"]]
+            self.store.config["profiles"][name] = {"apps": [dlg.pattern],
+                                                  "devices": copy.deepcopy(default.get("devices", {}))}
+            self.store.commit()
+            for i in range(self.list.count()):
+                if self.list.item(i).data(Qt.UserRole) == name:
+                    self.list.setCurrentRow(i)
+
+    def add_pattern(self):
+        dlg = WindowPicker(self, self.store)
+        if dlg.exec() and dlg.pattern:
+            self.store.config["profiles"][self._name()].setdefault("apps", []).append(dlg.pattern)
+            self.store.commit()
+
+    def remove_pattern(self):
+        it = self.apps.currentItem()
+        if it:
+            self.store.config["profiles"][self._name()]["apps"].remove(it.text())
+            self.store.commit()
+
+    def _rename(self):
+        old = self._name()
+        new, ok = QInputDialog.getText(self, "Rename profile", "Name:", text=old)
+        new = new.strip()
+        if ok and new and new not in self.store.config["profiles"]:
+            profs = self.store.config["profiles"]
+            self.store.config["profiles"] = {(new if k == old else k): v for k, v in profs.items()}
+            for key in ("default_profile", "locked_profile"):
+                if self.store.config.get(key) == old:
+                    self.store.config[key] = new
+            if self.store.edit_profile == old:
+                self.store.edit_profile = new
+            self.store.commit()
+
+    def _duplicate(self):
+        old = self._name()
+        new = old + " copy"
+        while new in self.store.config["profiles"]:
+            new += "'"
+        self.store.config["profiles"][new] = copy.deepcopy(self.store.config["profiles"][old])
+        self.store.commit()
+
+    def _delete(self):
+        name = self._name()
+        if QMessageBox.question(self, "Delete profile", f"Delete the profile “{name}”?") == QMessageBox.Yes:
+            del self.store.config["profiles"][name]
+            if self.store.config.get("locked_profile") == name:
+                self.store.config["locked_profile"] = None
+            if self.store.edit_profile == name:
+                self.store.edit_profile = None
+            self.store.commit()
+
+
+class WindowPicker(QDialog):
+    def __init__(self, parent, store):
+        super().__init__(parent)
+        self.setWindowTitle("Add game or application"); self.resize(440, 480)
+        self.pattern = self.display = None
+        l = QVBoxLayout(self)
+        l.addWidget(label("ADD GAME OR APPLICATION", "h1"))
+        l.addWidget(label("Start the game first, then pick it here. Steam/Proton games show up as "
+                          "steam_app_<id>, Lutris/Heroic games by their .exe name.", "muted"))
+        l.itemAt(1).widget().setWordWrap(True)
+        self.list = QListWidget()
+        res = store.call("list_windows") or {}
+        for w in res.get("windows", []):
+            it = QListWidgetItem(f"{w['class']}\n{w['title'][:60]}")
+            it.setData(Qt.UserRole, w); self.list.addItem(it)
+        self.list.itemDoubleClicked.connect(lambda _: self._ok())
+        self.manual = QLineEdit(); self.manual.setPlaceholderText("…or type a window class / pattern")
+        ok = QPushButton("ADD"); ok.setObjectName("primary"); ok.clicked.connect(self._ok)
+        l.addWidget(self.list, 1); l.addWidget(self.manual); l.addWidget(ok)
+
+    def _ok(self):
+        if self.manual.text().strip():
+            self.pattern = self.display = self.manual.text().strip()
+        elif self.list.currentItem():
+            w = self.list.currentItem().data(Qt.UserRole)
+            self.pattern = w["class"]
+            self.display = w["title"] if w["class"].startswith("steam_app_") and w["title"] else w["class"]
+        self.accept()

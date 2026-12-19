@@ -1,0 +1,340 @@
+"""HID++ 2.0 feature wrappers used by Gearshift.
+
+Feature ids and parameter layouts follow the public HID++ 2.0 docs and
+what Solaar / libratbag implement. Anything a device does not support
+raises FeatureMissing, so callers can probe safely.
+"""
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass, field
+
+from .device import FeatureMissing, HidppDevice, HidppError
+
+F_ROOT = 0x0000
+F_FEATURE_SET = 0x0001
+F_FW_INFO = 0x0003
+F_NAME = 0x0005
+F_BATTERY_STATUS = 0x1000
+F_BATTERY_VOLTAGE = 0x1001
+F_UNIFIED_BATTERY = 0x1004
+F_REPROG_KEYS_V4 = 0x1B04
+F_ADJUSTABLE_DPI = 0x2201
+F_REPORT_RATE = 0x8060
+F_EXT_REPORT_RATE = 0x8061
+F_COLOR_LED_EFFECTS = 0x8070
+F_RGB_EFFECTS = 0x8071
+F_PER_KEY_LIGHTING_V2 = 0x8081
+F_ONBOARD_PROFILES = 0x8100
+
+DEVICE_TYPES = {
+    0: "keyboard", 1: "remote", 2: "numpad", 3: "mouse", 4: "touchpad",
+    5: "trackball", 6: "presenter", 7: "receiver", 8: "headset", 9: "webcam",
+    10: "wheel", 11: "joystick", 12: "gamepad", 13: "dock", 14: "speaker",
+    15: "microphone",
+}
+
+
+# ---------------------------------------------------------------- identity
+def device_name(dev: HidppDevice) -> str:
+    length = dev.call(F_NAME, 0)[0]
+    name = b""
+    while len(name) < length:
+        name += dev.call(F_NAME, 1, len(name))[: length - len(name)]
+    return name.decode("utf-8", "replace").strip("\0 ")
+
+
+def device_kind(dev: HidppDevice) -> str:
+    try:
+        return DEVICE_TYPES.get(dev.call(F_NAME, 2)[0], "device")
+    except (HidppError, FeatureMissing):
+        return "device"
+
+
+# ---------------------------------------------------------------- battery
+@dataclass
+class Battery:
+    percent: int | None
+    charging: bool
+    full: bool = False
+
+
+def _voltage_to_percent(mv: int) -> int:
+    # Typical Li-ion curve used by Logitech G (rough, monotone).
+    table = [(4186, 100), (4067, 90), (3989, 80), (3922, 70), (3859, 60), (3811, 50),
+             (3778, 40), (3750, 30), (3717, 20), (3671, 10), (3500, 0)]
+    for v, p in table:
+        if mv >= v:
+            return p
+    return 0
+
+
+def battery(dev: HidppDevice) -> Battery | None:
+    if dev.has(F_UNIFIED_BATTERY):
+        r = dev.call(F_UNIFIED_BATTERY, 1)
+        return Battery(r[0], r[2] in (1, 2), r[2] == 3)
+    if dev.has(F_BATTERY_STATUS):
+        r = dev.call(F_BATTERY_STATUS, 0)
+        return Battery(r[0] or None, r[2] in (1, 2), r[2] == 3)
+    if dev.has(F_BATTERY_VOLTAGE):
+        r = dev.call(F_BATTERY_VOLTAGE, 0)
+        mv = struct.unpack(">H", r[:2])[0]
+        flags = r[2]
+        return Battery(_voltage_to_percent(mv), bool(flags & 0x80), (flags & 0x07) == 3)
+    return None
+
+
+# ---------------------------------------------------------------- onboard profiles
+ONBOARD_MODE = 1
+HOST_MODE = 2
+
+
+def unit_id(dev: HidppDevice) -> str | None:
+    """Device serial (0x0003 getDeviceInfo bytes 1-4). Same over receiver, cable and Bluetooth."""
+    if not dev.has(F_FW_INFO):
+        return None
+    uid = dev.call(F_FW_INFO, 0)[1:5]
+    return uid.hex() if any(uid) and uid != b"\xff\xff\xff\xff" else None
+
+
+def get_onboard_mode(dev: HidppDevice) -> int | None:
+    if not dev.has(F_ONBOARD_PROFILES):
+        return None
+    return dev.call(F_ONBOARD_PROFILES, 2)[0]
+
+
+def set_onboard_mode(dev: HidppDevice, mode: int) -> None:
+    """HOST_MODE lets the computer drive DPI / report rate / lighting live."""
+    if dev.has(F_ONBOARD_PROFILES):
+        dev.call(F_ONBOARD_PROFILES, 1, mode)
+
+
+# ---------------------------------------------------------------- DPI
+@dataclass
+class DpiCaps:
+    values: list[int] = field(default_factory=list)   # explicit list, or
+    min: int = 0                                        # range min..max/step
+    max: int = 0
+    step: int = 0
+
+    def clamp(self, dpi: int) -> int:
+        if self.values:
+            return min(self.values, key=lambda v: abs(v - dpi))
+        dpi = max(self.min, min(self.max, dpi))
+        if self.step:
+            dpi = self.min + round((dpi - self.min) / self.step) * self.step
+        return dpi
+
+
+def dpi_caps(dev: HidppDevice, sensor: int = 0) -> DpiCaps:
+    """List encoding: 2-byte BE words; a word 0xE000|step means 'range with this step'
+    between the previous and next value. A 0 word terminates."""
+    r = dev.call(F_ADJUSTABLE_DPI, 1, sensor)
+    words = [struct.unpack(">H", r[i:i + 2])[0] for i in range(1, 15, 2)]
+    words = words[: words.index(0)] if 0 in words else words
+    caps = DpiCaps()
+    if any(w >> 13 == 0b111 for w in words):
+        for i, w in enumerate(words):
+            if w >> 13 == 0b111:
+                caps.min, caps.step, caps.max = words[i - 1], w & 0x1FFF, words[i + 1]
+                break
+    else:
+        caps.values = words
+    return caps
+
+
+def get_dpi(dev: HidppDevice, sensor: int = 0) -> int:
+    r = dev.call(F_ADJUSTABLE_DPI, 2, sensor)
+    return struct.unpack(">H", r[1:3])[0]
+
+
+def set_dpi(dev: HidppDevice, dpi: int, sensor: int = 0) -> None:
+    dev.call(F_ADJUSTABLE_DPI, 3, sensor, struct.pack(">H", dpi))
+
+
+# ---------------------------------------------------------------- report rate
+# Extended (0x8061) index -> Hz
+EXT_RATES = {0: 125, 1: 250, 2: 500, 3: 1000, 4: 2000, 5: 4000, 6: 8000}
+
+
+def report_rates(dev: HidppDevice) -> list[int]:
+    if dev.has(F_EXT_REPORT_RATE):
+        mask = struct.unpack(">H", dev.call(F_EXT_REPORT_RATE, 1)[:2])[0]
+        return [hz for i, hz in EXT_RATES.items() if mask & (1 << i)]
+    if dev.has(F_REPORT_RATE):
+        mask = dev.call(F_REPORT_RATE, 0)[0]
+        return sorted({1000 // (i + 1) for i in range(8) if mask & (1 << i)})
+    return []
+
+
+def get_report_rate(dev: HidppDevice) -> int | None:
+    if dev.has(F_EXT_REPORT_RATE):
+        return EXT_RATES.get(dev.call(F_EXT_REPORT_RATE, 2)[0])
+    if dev.has(F_REPORT_RATE):
+        ms = dev.call(F_REPORT_RATE, 1)[0]
+        return 1000 // ms if ms else None
+    return None
+
+
+def set_report_rate(dev: HidppDevice, hz: int) -> None:
+    if dev.has(F_EXT_REPORT_RATE):
+        idx = {v: k for k, v in EXT_RATES.items()}[hz]
+        dev.call(F_EXT_REPORT_RATE, 3, idx)
+    elif dev.has(F_REPORT_RATE):
+        dev.call(F_REPORT_RATE, 2, max(1, 1000 // hz))
+
+
+# ---------------------------------------------------------------- lighting
+EFFECT_OFF = 0x0000
+EFFECT_STATIC = 0x0001
+EFFECT_PULSE = 0x0002
+EFFECT_CYCLE = 0x0003
+EFFECT_BREATHE = 0x000A
+EFFECT_RIPPLE = 0x000B
+EFFECT_NAMES = {EFFECT_OFF: "off", EFFECT_STATIC: "fixed", EFFECT_PULSE: "pulse",
+                EFFECT_CYCLE: "cycle", EFFECT_BREATHE: "breathing", EFFECT_RIPPLE: "ripple"}
+ZONE_LOCATIONS = {0: "zone", 1: "primary", 2: "logo", 3: "left side", 4: "right side",
+                  5: "combined", 6: "primary 1", 7: "primary 2", 8: "primary 3",
+                  9: "primary 4", 10: "primary 5", 11: "primary 6"}
+
+
+@dataclass
+class LightZone:
+    index: int
+    location: str
+    effects: dict[int, int]   # effect id -> effect index on this zone
+    feature: int              # F_COLOR_LED_EFFECTS or F_RGB_EFFECTS
+
+
+def effect_params(effect: int, color: tuple[int, int, int], period_ms: int = 3000,
+                  brightness: int = 100) -> bytes:
+    r, g, b = color
+    p = bytearray(10)
+    if effect == EFFECT_STATIC:
+        p[0:3] = bytes((r, g, b))
+    elif effect == EFFECT_PULSE:
+        p[0:3] = bytes((r, g, b)); p[3] = 0x80
+    elif effect == EFFECT_CYCLE:
+        p[5:7] = struct.pack(">H", period_ms); p[7] = brightness
+    elif effect == EFFECT_BREATHE:
+        p[0:3] = bytes((r, g, b)); p[3:5] = struct.pack(">H", period_ms); p[5] = 0; p[6] = brightness
+    elif effect == EFFECT_RIPPLE:
+        p[0:3] = bytes((r, g, b)); p[4:6] = struct.pack(">H", period_ms)
+    return bytes(p)
+
+
+def light_zones(dev: HidppDevice) -> list[LightZone]:
+    zones: list[LightZone] = []
+    if dev.has(F_COLOR_LED_EFFECTS):
+        count = dev.call(F_COLOR_LED_EFFECTS, 0)[0]
+        for z in range(count):
+            info = dev.call(F_COLOR_LED_EFFECTS, 1, z)
+            loc = struct.unpack(">H", info[1:3])[0]
+            n = info[3]
+            effects = {}
+            for e in range(n):
+                ei = dev.call(F_COLOR_LED_EFFECTS, 2, z, e)
+                effects[struct.unpack(">H", ei[2:4])[0]] = e
+            zones.append(LightZone(z, ZONE_LOCATIONS.get(loc, f"zone {z}"), effects, F_COLOR_LED_EFFECTS))
+    elif dev.has(F_RGB_EFFECTS):
+        info = dev.call(F_RGB_EFFECTS, 0, 0xFF, 0xFF, 0x00)
+        count = info[2]
+        for c in range(count):
+            ci = dev.call(F_RGB_EFFECTS, 0, c, 0xFF, 0x00)
+            loc = struct.unpack(">H", ci[2:4])[0]
+            n = ci[4]
+            effects = {}
+            for e in range(n):
+                ei = dev.call(F_RGB_EFFECTS, 0, c, e, 0x00)
+                effects[struct.unpack(">H", ei[2:4])[0]] = e
+            zones.append(LightZone(c, ZONE_LOCATIONS.get(loc, f"zone {c}"), effects, F_RGB_EFFECTS))
+    return zones
+
+
+def lighting_sw_control(dev: HidppDevice, on: bool) -> None:
+    """RGB-effects devices (G915, G815, newer mice) ignore lighting commands until the
+    host takes control, and go back to their own lighting when it lets go.
+    Same request Solaar sends: function 5, [0x01 = set, 0x01 = host / 0x00 = device]."""
+    if dev.has(F_RGB_EFFECTS):
+        dev.call(F_RGB_EFFECTS, 5, 0x01, 0x01 if on else 0x00)
+
+
+# ---------------------------------------------------------------- per-key lighting (0x8081)
+def perkey_ids(dev: HidppDevice) -> list[int]:
+    """Key ids present on the device: three pages of bitmaps from getInfo."""
+    ids: list[int] = []
+    for page in range(3):
+        r = dev.call(F_PER_KEY_LIGHTING_V2, 0, 0x00, page, 0x00)
+        bitmap = r[2:16]
+        for byte_i, b in enumerate(bitmap):
+            for bit in range(8):
+                if b & (1 << bit):
+                    ids.append(page * 112 + byte_i * 8 + bit)
+    return [i for i in ids if 0 < i < 256]
+
+
+def perkey_fill(dev: HidppDevice, color: tuple[int, int, int], keys: list[int]) -> None:
+    """Paint every key one colour: 'set zones to single value' (13 keys a packet), then frame end."""
+    r, g, b = color
+    for i in range(0, len(keys), 13):
+        chunk = keys[i:i + 13]
+        dev.call(F_PER_KEY_LIGHTING_V2, 6, bytes((r, g, b)) + bytes(chunk), long=True)
+    dev.call(F_PER_KEY_LIGHTING_V2, 7, 0x00, 0x00, 0x00)
+
+
+def set_zone_effect(dev: HidppDevice, zone: LightZone, effect: int,
+                    color=(255, 255, 255), period_ms=3000, brightness=100) -> None:
+    if effect not in zone.effects:
+        effect = EFFECT_STATIC if EFFECT_STATIC in zone.effects and effect != EFFECT_OFF else EFFECT_OFF
+        if effect not in zone.effects:
+            return
+    params = effect_params(effect, color, period_ms, brightness)
+    fn = 3 if zone.feature == F_COLOR_LED_EFFECTS else 1
+    # trailing byte 0x01: apply now (the value Solaar sends; 0x00 is ignored by some devices)
+    dev.call(zone.feature, fn, zone.index, zone.effects[effect], params, 0x01, long=True)
+
+
+# ---------------------------------------------------------------- reprogrammable keys
+@dataclass
+class ReprogKey:
+    cid: int
+    task: int
+    divertable: bool
+
+
+def reprog_keys(dev: HidppDevice) -> list[ReprogKey]:
+    if not dev.has(F_REPROG_KEYS_V4):
+        return []
+    count = dev.call(F_REPROG_KEYS_V4, 0)[0]
+    keys = []
+    for i in range(count):
+        r = dev.call(F_REPROG_KEYS_V4, 1, i)
+        cid, task = struct.unpack(">HH", r[:4])
+        flags = r[4]
+        keys.append(ReprogKey(cid, task, bool(flags & 0x20)))
+    return keys
+
+
+def divert_key(dev: HidppDevice, cid: int, on: bool) -> None:
+    # flags: bit0 divert, bit1 'divert valid'
+    dev.call(F_REPROG_KEYS_V4, 3, struct.pack(">H", cid), 0x03 if on else 0x02, 0, 0)
+
+
+# ---------------------------------------------------------------- G-keys (keyboards)
+F_GKEY = 0x8010
+F_MKEYS = 0x8020
+
+
+def gkey_count(dev: HidppDevice) -> int:
+    return dev.call(F_GKEY, 0)[0] if dev.has(F_GKEY) else 0
+
+
+def gkeys_software_control(dev: HidppDevice, on: bool = True) -> None:
+    """While enabled, G1..Gn are reported as HID++ notifications instead of firmware macros."""
+    if dev.has(F_GKEY):
+        dev.call(F_GKEY, 2, 1 if on else 0)
+
+
+def set_mkey_leds(dev: HidppDevice, mask: int) -> None:
+    if dev.has(F_MKEYS):
+        dev.call(F_MKEYS, 1, mask)

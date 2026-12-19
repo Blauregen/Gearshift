@@ -1,0 +1,15 @@
+name: Bug
+description: Something else is broken
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+    validations: {required: true}
+  - type: textarea
+    id: log
+    attributes:
+      label: Service log
+      description: "journalctl --user -u gearshiftd -n 50 --no-pager (or the output of gearshiftd -v)"
+      render: text

@@ -1,0 +1,162 @@
+"""Profiles, per-app rules, macros. Stored as JSON in ~/.config/gearshift/config.json.
+
+Schema (all keys optional except where noted):
+
+{
+  "default_profile": "Desktop",
+  "locked_profile": null,                 # if set, ignore app switching (G Hub 'persistent profile')
+  "profiles": {
+    "Desktop": {
+      "apps": [],                          # fnmatch patterns on window class, or "title:<regex>"
+      "devices": {
+        "<uid>": {
+          "dpi_levels": [800, 1600, 3200], "dpi_index": 1, "dpi_shift": 400,
+          "report_rate": 1000,
+          "lighting": {"all": {"effect": "fixed", "color": "#00B4FF", "period": 3000, "brightness": 100}},
+          "assignments":       {"BTN_SIDE": {"type": "key", "keys": ["KEY_LEFTCTRL", "KEY_C"]}},
+          "assignments_shift": {"BTN_SIDE": {"type": "media", "key": "KEY_PLAYPAUSE"}}
+        }
+      }
+    }
+  },
+  "macros": {
+    "Reload spam": {"mode": "while_held", "steps": [{"tap": "KEY_R"}, {"delay": 40}]}
+  }
+}
+"""
+from __future__ import annotations
+
+import copy
+import fnmatch
+import json
+import os
+import re
+import tempfile
+import threading
+
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "gearshift")
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+
+DEFAULT_DEVICE = {
+    "dpi_levels": [800, 1600, 3200],
+    "dpi_index": 1,
+    "dpi_shift": 400,
+    "report_rate": 1000,
+    "lighting": {},          # empty = leave the device's own lighting alone
+    "assignments": {},
+    "assignments_shift": {},
+}
+
+DEFAULT_CONFIG = {
+    "default_profile": "Desktop",
+    "locked_profile": None,
+    "profiles": {"Desktop": {"apps": [], "devices": {}}},
+    "macros": {},
+}
+
+ACTION_TYPES = [
+    "default",     # button does what it normally does
+    "disabled",
+    "key",         # {"keys": [...]} pressed together
+    "mouse",       # {"button": "BTN_LEFT"}
+    "media",       # {"key": "KEY_PLAYPAUSE"}
+    "macro",       # {"macro": "<name>"}
+    "command",     # {"cmd": "shell command"}
+    "dpi_up", "dpi_down", "dpi_cycle", "dpi_shift",
+    "gshift",      # hold to use assignments_shift
+    "profile_cycle",
+]
+
+
+class Config:
+    def __init__(self, path: str = CONFIG_PATH):
+        self.path = path
+        self.lock = threading.RLock()
+        self.data = self._load()
+
+    def _load(self) -> dict:
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            return copy.deepcopy(DEFAULT_CONFIG)
+        except json.JSONDecodeError:
+            os.replace(self.path, self.path + ".broken")
+            return copy.deepcopy(DEFAULT_CONFIG)
+        for k, v in DEFAULT_CONFIG.items():
+            data.setdefault(k, copy.deepcopy(v))
+        # 0.1/0.2 wrote this default lighting into every device it saw; treat it as "not set"
+        old_default = {"all": {"effect": "fixed", "color": "#00B4FF", "period": 3000, "brightness": 100}}
+        for prof in data["profiles"].values():
+            for dev in prof.get("devices", {}).values():
+                if dev.get("lighting") == old_default:
+                    dev["lighting"] = {}
+        if data["default_profile"] not in data["profiles"]:
+            data["profiles"][data["default_profile"]] = {"apps": [], "devices": {}}
+        return data
+
+    def save(self) -> None:
+        with self.lock:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path), prefix=".config-")
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.data, f, indent=2)
+            os.replace(tmp, self.path)
+
+    def replace(self, data: dict) -> None:
+        with self.lock:
+            for k, v in DEFAULT_CONFIG.items():
+                data.setdefault(k, copy.deepcopy(v))
+            self.data = data
+            self.save()
+
+    def migrate_uid(self, new: str, olds: list[str]) -> bool:
+        """Move settings stored under an older device id to the current one."""
+        changed = False
+        with self.lock:
+            for prof in self.data["profiles"].values():
+                devs = prof.setdefault("devices", {})
+                if new in devs:
+                    continue
+                for old in olds:
+                    if old in devs:
+                        devs[new] = devs.pop(old)
+                        changed = True
+                        break
+            if changed:
+                self.save()
+        return changed
+
+    # -- lookups ----------------------------------------------------------
+    def device_settings(self, profile: str, uid: str) -> dict:
+        """Settings of a device in a profile, falling back to the default profile, then defaults."""
+        with self.lock:
+            prof = self.data["profiles"].get(profile, {})
+            base = self.data["profiles"].get(self.data["default_profile"], {})
+            s = prof.get("devices", {}).get(uid) or base.get("devices", {}).get(uid) or {}
+            out = copy.deepcopy(DEFAULT_DEVICE)
+            out.update(copy.deepcopy(s))
+            return out
+
+    def profile_for(self, wclass: str, title: str) -> str:
+        with self.lock:
+            if self.data.get("locked_profile") in self.data["profiles"]:
+                return self.data["locked_profile"]
+            wclass_l = (wclass or "").lower()
+            for name, prof in self.data["profiles"].items():
+                for pat in prof.get("apps", []):
+                    if pat.startswith("title:"):
+                        try:
+                            if re.search(pat[6:], title or "", re.I):
+                                return name
+                        except re.error:
+                            continue
+                    elif fnmatch.fnmatchcase(wclass_l, pat.lower()):
+                        return name
+            return self.data["default_profile"]
+
+    def macro(self, name: str) -> dict | None:
+        return self.data.get("macros", {}).get(name)
+
+    def profile_names(self) -> list[str]:
+        return list(self.data["profiles"])

@@ -1,0 +1,191 @@
+"""A simulated HID++ 2.0 gaming mouse, speaking raw packets."""
+import struct
+
+from gearshift.hidpp.transport import REPORT_LONG
+
+FEATURES = [0x0000, 0x0001, 0x0005, 0x1004, 0x2201, 0x8060, 0x8070, 0x8100, 0x1B04]
+
+
+class FakeMouse:
+    def __init__(self, index=0xFF, name="G502 X PLUS", dj=False):
+        self.index = index
+        self.dj = dj   # behave like a logitech-dj child node: 0xFF is rewritten to the slot
+        self.name = name.encode()
+        self.dpi = 1600
+        self.rate_ms = 1
+        self.mode = 1
+        self.effects_set = []
+        self.sent = []
+        self._listeners = []
+        self.closed = False
+        self.features = list(FEATURES)
+        self.gkey_sw = None
+        self.sw_light = None
+        self.perkey_fills = []
+        self.frames = 0
+
+    def add_listener(self, fn):
+        self._listeners.append(fn)
+
+    def handle(self, pkt: bytes) -> bytes:
+        dev, fidx, fnsw = pkt[1], pkt[2], pkt[3]
+        fn, p = fnsw >> 4, pkt[4:]
+        FEATURES = self.features
+        fid = FEATURES[fidx] if fidx < len(FEATURES) else None
+        out = bytearray(16)
+
+        def err(code):
+            return bytes([REPORT_LONG, dev, 0xFF, fidx, fnsw, code]) + bytes(14)
+
+        if dev != self.index:
+            return bytes([0x10, dev, 0x8F, fidx, fnsw, 0x08, 0])
+        if fid == 0x0000 and fn == 0:
+            want = struct.unpack(">H", p[:2])[0]
+            out[0] = FEATURES.index(want) if want in FEATURES else 0
+        elif fid == 0x0000 and fn == 1:
+            out[0:3] = bytes([4, 2, p[2]])
+        elif fid == 0x0001 and fn == 0:
+            out[0] = len(FEATURES) - 1
+        elif fid == 0x0001 and fn == 1:
+            out[0:2] = struct.pack(">H", FEATURES[p[0]])
+        elif fid == 0x0005 and fn == 0:
+            out[0] = len(self.name)
+        elif fid == 0x0005 and fn == 1:
+            chunk = self.name[p[0]:p[0] + 16]
+            out[0:len(chunk)] = chunk
+        elif fid == 0x0005 and fn == 2:
+            out[0] = getattr(self, "kind", 3)
+        elif fid == 0x1004 and fn == 1:
+            out[0:3] = bytes([76, 4, 0])
+        elif fid == 0x2201 and fn == 1:
+            out[0] = 0
+            out[1:7] = struct.pack(">HHH", 100, 0xE000 | 50, 25600)
+        elif fid == 0x2201 and fn == 2:
+            out[0:5] = bytes([0]) + struct.pack(">HH", self.dpi, 1600)
+        elif fid == 0x2201 and fn == 3:
+            self.dpi = struct.unpack(">H", p[1:3])[0]
+            if self.mode != 2:
+                return err(8)
+        elif fid == 0x8060 and fn == 0:
+            out[0] = 0b10001011  # 1,2,4,8 ms
+        elif fid == 0x8060 and fn == 1:
+            out[0] = self.rate_ms
+        elif fid == 0x8060 and fn == 2:
+            self.rate_ms = p[0]
+        elif fid == 0x8070 and fn == 0:
+            out[0] = 2
+        elif fid == 0x8070 and fn == 1:
+            out[0:4] = bytes([p[0], 0, 1 if p[0] == 0 else 2, 4])
+        elif fid == 0x8070 and fn == 2:
+            eff = [0x0000, 0x0001, 0x0003, 0x000A][p[1]]
+            out[0:4] = bytes([p[0], p[1]]) + struct.pack(">H", eff)
+        elif fid == 0x8070 and fn == 3:
+            self.effects_set.append(bytes(p[:13]))
+        elif fid == 0x8100 and fn == 1:
+            self.mode = p[0]
+        elif fid == 0x8100 and fn == 2:
+            out[0] = self.mode
+        elif fid == 0x0003 and fn == 0:
+            out[0] = 3
+            out[1:5] = getattr(self, "serial", b"\x00\x00\x00\x00")
+        elif fid == 0x8071 and fn == 0:
+            if p[0] == 0xFF:
+                out[2] = 2                                   # two clusters
+            elif p[1] == 0xFF:
+                out[2:5] = bytes([0, 1 if p[0] == 0 else 2, 3])   # location, 3 effects
+            else:
+                out[0:4] = bytes([p[0], p[1]]) + struct.pack(">H", [0x0000, 0x0001, 0x000A][p[1]])
+        elif fid == 0x8071 and fn == 5:
+            self.sw_light = p[1]
+        elif fid == 0x8071 and fn == 1:
+            self.effects_set.append(bytes(p[:13]))
+        elif fid == 0x8081 and fn == 0:
+            if p[1] == 0:
+                out[2:5] = bytes([0b11111110, 0xFF, 0b00000111])   # keys 1..18
+        elif fid == 0x8081 and fn == 6:
+            self.perkey_fills.append((bytes(p[0:3]), [k for k in p[3:16] if k]))
+        elif fid == 0x8081 and fn == 7:
+            self.frames += 1
+        elif fid == 0x8010 and fn == 0:
+            out[0] = 5
+        elif fid == 0x8010 and fn == 2:
+            self.gkey_sw = p[0]
+        elif fid == 0x1B04 and fn == 0:
+            out[0] = 0
+        else:
+            return err(7)
+        return bytes([REPORT_LONG, dev, fidx, fnsw]) + bytes(out)
+
+    # transport API
+    def request(self, data, match, timeout=1.0):
+        self.sent.append(data)
+        if self.dj and data[1] == 0xFF:
+            data = data[:1] + bytes([self.index]) + data[2:]
+        resp = self.handle(data)
+        return resp if match(resp) else None
+
+
+class FakeKeyboard(FakeMouse):
+    def __init__(self, index=1):
+        super().__init__(index=index, name="G915 WIRELESS RGB MECHANICAL GAMING KEYBOARD")
+        self.features = [0x0000, 0x0001, 0x0003, 0x0005, 0x1004, 0x8010, 0x8071, 0x8081, 0x8100]
+        self.kind = 0   # keyboard
+        self.serial = b"\x12\x34\xab\xcd"
+
+
+class FakeReceiver:
+    """Lightspeed receiver: HID++ 1.0 itself, forwards slot traffic to paired devices."""
+
+    def __init__(self, devices):
+        self.devices = devices          # slot -> fake device
+        self.awake = {s: False for s in devices}
+        self.writes = []
+        self._listeners = []
+        self.closed = False
+
+    def add_listener(self, fn):
+        self._listeners.append(fn)
+
+    def write(self, data):
+        self.writes.append(bytes(data))
+
+    def notify(self, pkt):
+        for fn in self._listeners:
+            fn(pkt)
+
+    def request(self, data, match, timeout=1.0):
+        slot = data[1]
+        if slot == 0xFF:                                     # receiver rejects 2.0 ping
+            resp = bytes([0x10, 0xFF, 0x8F, data[2], data[3], 0x01, 0])
+        elif slot in self.devices and self.awake[slot]:
+            resp = self.devices[slot].handle(data)
+        else:                                                # unknown/asleep device
+            resp = bytes([0x10, slot, 0x8F, data[2], data[3], 0x08, 0])
+        return resp if match(resp) else None
+
+
+class FakeChild:
+    """A receiver-paired device's own hidraw node (hid-logitech-dj)."""
+
+    def __init__(self, device, slot=1):
+        self.device, self.slot, self.awake = device, slot, False
+        self._listeners = []
+        self.closed = False
+
+    def add_listener(self, fn):
+        self._listeners.append(fn)
+
+    def notify(self, pkt):
+        for fn in self._listeners:
+            fn(pkt)
+
+    def write(self, data):
+        pass
+
+    def request(self, data, match, timeout=1.0):
+        data = data[:1] + bytes([self.slot]) + data[2:]
+        if not self.awake:   # receiver answers for the sleeping device
+            resp = bytes([0x10, self.slot, 0x8F, data[2], data[3], 0x09, 0])
+        else:
+            resp = self.device.handle(data)
+        return resp if match(resp) else None

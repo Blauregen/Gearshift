@@ -1,0 +1,67 @@
+"""Fake daemon for `gearshift --demo` and screenshots."""
+import copy
+
+from ..config import DEFAULT_CONFIG
+
+MOUSE = {
+    "uid": "c547:01", "name": "G502 X PLUS", "kind": "mouse", "wireless": True,
+    "features": [], "dpi": {"values": [], "min": 100, "max": 25600, "step": 50},
+    "report_rates": [125, 250, 500, 1000],
+    "zones": [{"index": 0, "location": "primary", "effects": ["off", "fixed", "cycle", "breathing"]},
+              {"index": 1, "location": "logo", "effects": ["off", "fixed", "cycle", "breathing"]}],
+    "battery": {"percent": 78, "charging": False, "full": False}, "dpi_index": 1, "gkeys": 0,
+    "button_names": ["BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE", "BTN_SIDE", "BTN_EXTRA", "BTN_FORWARD", "BTN_BACK",
+                     "BTN_TASK", "BTN_0", "BTN_0x118", "BTN_0x119"],
+    "seen_buttons": ["BTN_FORWARD", "BTN_BACK"],
+}
+KEYBOARD = {
+    "uid": "c33e:ff", "name": "G915 TKL", "kind": "keyboard", "wireless": False, "features": [], "dpi": None,
+    "report_rates": [], "zones": [{"index": 0, "location": "primary", "effects": ["off", "fixed", "breathing"]},
+                                  {"index": 1, "location": "logo", "effects": ["off", "fixed", "breathing"]}],
+    "battery": {"percent": 41, "charging": True, "full": False}, "dpi_index": 0, "gkeys": 5, "button_names": [],
+}
+HEADSET = {
+    "uid": "0af7:ff", "name": "PRO X 2", "kind": "headset", "wireless": True, "features": [], "dpi": None,
+    "report_rates": [], "zones": [], "battery": {"percent": 63, "charging": False, "full": False},
+    "dpi_index": 0, "gkeys": 0, "button_names": [],
+}
+
+
+class DemoClient:
+    def __init__(self):
+        self.config = copy.deepcopy(DEFAULT_CONFIG)
+        self.config["profiles"]["Valorant"] = {"apps": ["steam_app_*", "valorant*"], "devices": {
+            "c547:01": {"dpi_levels": [400, 800, 1600], "dpi_index": 0, "dpi_shift": 200,
+                        "lighting": {"all": {"effect": "fixed", "color": "#FF3D5A", "period": 3000,
+                                             "brightness": 100}},
+                        "assignments": {"BTN_SIDE": {"type": "key", "keys": ["KEY_V"]},
+                                        "BTN_FORWARD": {"type": "dpi_shift"}}}}}
+        self.config["profiles"]["Blender"] = {"apps": ["blender"], "devices": {}}
+        self.config["macros"] = {"Quick build": {"mode": "once", "steps": [{"tap": "KEY_Q"}, {"delay": 30},
+                                                                            {"tap": "KEY_E"}]}}
+        self.status = {"profile": "Desktop", "locked": None, "window": {"class": "kitty", "title": "zsh"},
+                       "devices": [MOUSE, KEYBOARD, HEADSET], "remap": True,
+                       "app_detection": "kwin", "errors": []}
+
+    press = {"seq": 0, "uid": None, "name": None}
+
+    def fake_press(self, uid, name):
+        self.press = {"seq": self.press["seq"] + 1, "uid": uid, "name": name}
+
+    def call(self, cmd, **a):
+        if cmd == "status":
+            st = copy.deepcopy(self.status)
+            st["locked"] = self.config.get("locked_profile")
+            return st
+        if cmd == "get_config":
+            return copy.deepcopy(self.config)
+        if cmd == "set_config":
+            self.config = copy.deepcopy(a["config"])
+            return {"ok": True}
+        if cmd == "list_windows":
+            return {"windows": [{"class": "kitty", "title": "zsh"},
+                                {"class": "steam_app_1172470", "title": "Apex Legends"},
+                                {"class": "firefox", "title": "Mozilla Firefox"}]}
+        if cmd == "poll_button":
+            return self.press
+        return {"ok": True}
