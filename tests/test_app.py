@@ -126,3 +126,24 @@ def test_macro_can_be_edited_after_creating(qapp, monkeypatch):
     v.macro_list.clearSelection(); v.macro_list.setCurrentRow(-1)
     v.edit_macro()                                   # falls back to the selected button's macro
     assert FakeEditor.last.opened_with[0] == "Spam 2"
+
+
+def test_mkey_bank_tabs(qapp, monkeypatch):
+    w, _ = window(monkeypatch, tray=False)
+    w.open_device("c33e:ff")
+    v = w.device.views["assign"]
+    assert [b.isVisibleTo(v) for b in v.bank_btns] == [True, True, True]
+    assert "MR" in v.names
+    v.select("G1"); v.assign({"type": "media", "key": "KEY_MUTE"})
+    v.bank_btns[1].click()                                    # M2
+    assert v.mbank == 2
+    v.assign({"type": "media", "key": "KEY_PLAYPAUSE"})
+    t = v._table()
+    assert t["G1"] == {"type": "media", "key": "KEY_MUTE"}
+    assert t["M2/G1"] == {"type": "media", "key": "KEY_PLAYPAUSE"}
+    row = next(r for r in v.rowgroup.buttons() if r.name == "G1")
+    assert "Play" in row.text()                               # shows the M2 assignment
+    v.bank_btns[0].click()
+    assert "Mute" in row.text()
+    w.open_device("c547:01")                                  # a mouse: no bank tabs
+    assert not any(b.isVisibleTo(v) for b in v.bank_btns)

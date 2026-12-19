@@ -68,6 +68,12 @@ ACTION_TYPES = [
 ]
 
 
+def bank_key(bank: int, key: str) -> str:
+    """Assignment name of a G-key in an M-key bank: M1 keeps the plain name ("G1") so
+    older profiles keep working; M2 and up are stored as "M2/G1"."""
+    return key if bank <= 1 else f"M{bank}/{key}"
+
+
 class Config:
     def __init__(self, path: str = CONFIG_PATH):
         self.path = path
