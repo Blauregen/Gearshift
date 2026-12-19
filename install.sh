@@ -13,7 +13,26 @@ python3 - <<'PY' || { echo "Python 3.10 or newer is required"; exit 1; }
 import sys; sys.exit(sys.version_info < (3, 10))
 PY
 
-say "Creating app environment in $APP (downloads PySide6, ~120 MB)"
+# One installer for every distro. The Arch package installs the same files system-wide;
+# having both means two copies, and whichever comes first in PATH wins.
+if command -v pacman >/dev/null && pacman -Qq gearshift >/dev/null 2>&1; then
+  echo "The Arch package of Gearshift is installed. Remove it first, then run this again:"
+  echo "  sudo pacman -Rns gearshift"
+  exit 1
+fi
+
+# A Python upgrade (e.g. 3.14 -> 3.15) leaves the old environment unable to import Gearshift:
+# start that environment over (your settings in ~/.config/gearshift are untouched)
+if [ -x "$APP/venv/bin/python" ] && ! "$APP/venv/bin/python" -c "import PySide6" >/dev/null 2>&1; then
+  say "Python was upgraded since the last install: recreating the app environment"
+  rm -rf "$APP/venv"
+fi
+
+if [ -d "$APP/venv" ]; then
+  say "Updating Gearshift in $APP"
+else
+  say "Creating app environment in $APP (downloads PySide6, ~120 MB)"
+fi
 python3 -m venv "$APP/venv"
 "$APP/venv/bin/pip" install --quiet --upgrade pip
 "$APP/venv/bin/pip" install --quiet .

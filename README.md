@@ -55,24 +55,22 @@ Gearshift asks each device what it supports. Please
 
 ## Install
 
-**Arch and Arch-based (pacman):**
-
-```bash
-git clone https://github.com/dmahringer/gearshift && cd gearshift
-makepkg -si
-systemctl --user enable --now gearshiftd     # on Hyprland: exec-once = gearshiftd
-```
-
-**Everything else, including Bazzite, Fedora (Silverblue too), Ubuntu, Mint and openSUSE:**
+The same on every distro: Arch, Bazzite, Fedora (Silverblue too), Ubuntu, Mint, openSUSE and others.
 
 ```bash
 git clone https://github.com/dmahringer/gearshift && cd gearshift
 ./install.sh
 ```
 
-`install.sh` installs into your home folder (no layering, no reboot), and only uses sudo
-once, for one udev rule that gives your user access to Logitech devices. `./uninstall.sh`
-removes everything.
+**Update:** `git pull && ./install.sh` in the same folder. The service and an open window switch
+to the new version by themselves. **Remove:** `./uninstall.sh`.
+
+`install.sh` installs into your home folder (no layering, no reboot, nothing to rebuild), and
+only uses sudo for one udev rule that gives your user access to Logitech devices. You need
+Python 3.10 or newer; after a big Python upgrade, run `./install.sh` again.
+
+Moving from the old Arch package? Run `sudo pacman -Rns gearshift` first. Your profiles in
+`~/.config/gearshift` stay. (The `PKGBUILD` stays in the repo for packagers.)
 
 Then unplug and replug your receivers once and open **Gearshift** from your app menu.
 Don't run Solaar, Piper/ratbagd or OpenRGB on the same devices at the same time: two tools

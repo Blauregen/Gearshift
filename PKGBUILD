@@ -1,5 +1,6 @@
 # Maintainer: dmahringer
-# Build & install from this folder:  makepkg -si
+# For packagers. Users: install with ./install.sh (same on every distro, see README).
+# Build & install from this folder:  makepkg -si   (update: git pull && makepkg -sif, the -f matters)
 pkgname=gearshift
 pkgver=0.7.0
 pkgrel=1
