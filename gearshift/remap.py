@@ -196,12 +196,15 @@ class DeviceHook:
 
     def _event(self, ev):
         if self.record_target and ev.type == e.EV_KEY and self.r.recording is not None:
-            if ev.value in (0, 1):
-                name = name_of(ev.code)
-                if name:
+            name = name_of(ev.code)
+            # Only keys. A receiver's input nodes can include a mouse paired to it (or the
+            # keyboard's own pointer interface): swallowing BTN_LEFT took the click away
+            # from the STOP button, so recording a macro could not be stopped.
+            if name and name.startswith("KEY_"):
+                if ev.value in (0, 1):
                     self.r.recording.append({"name": name, "down": ev.value == 1,
                                              "t": ev.sec + ev.usec / 1e6})
-            return              # swallowed: Alt+F4 & co. never reach the compositor
+                return          # swallowed: Alt+F4 & co. never reach the compositor
         if ev.type == e.EV_KEY:
             name = name_of(ev.code)
             if name and ev.value == 1 and self.r.on_press:

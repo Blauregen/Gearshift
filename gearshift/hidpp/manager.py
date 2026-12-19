@@ -78,7 +78,15 @@ class GDevice:
 
 
 def _usb_root(sys_path: str) -> str:
-    """/sys/devices/.../usb1/1-2/1-2:1.1/0003:..../hidraw/hidraw3 -> .../usb1/1-2"""
+    """The USB device a node belongs to:
+    .../usb1/1-2/1-2:1.1/0003:..../hidraw/hidraw3     -> .../usb1/1-2
+    .../usb1/1-2/1-2.3/1-2.3:1.1/0003:.../hidraw/...  -> .../usb1/1-2/1-2.3 (behind a hub)
+    It used to stop at the first port, which behind a hub (many boards have one built
+    in) is the hub itself: then a keyboard's nodes included every other device on that
+    hub, and grabbing the keyboard grabbed the mouse too."""
+    m = re.match(r"(.*/\d+-[\d.]+)/\d+-[\d.]+:\d+\.\d+(?:/|$)", sys_path)
+    if m:
+        return m.group(1)
     m = re.match(r"(.*/usb\d+/[\d\-\.]+)(?:/|$)", sys_path)
     if m:
         return m.group(1)
