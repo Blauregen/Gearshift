@@ -13,11 +13,13 @@ install=gearshift.install
 
 build() {
   cd "$startdir"
+  # an old wheel left in dist/ by an earlier build would be installed too and clash
+  rm -rf "$srcdir/dist" "$startdir/build"
   /usr/bin/python -m build --wheel --no-isolation --outdir "$srcdir/dist"
 }
 
 package() {
-  /usr/bin/python -m installer --destdir="$pkgdir" "$srcdir"/dist/*.whl
+  /usr/bin/python -m installer --destdir="$pkgdir" "$srcdir"/dist/gearshift-$pkgver-*.whl
   install -Dm644 "$startdir/data/70-gearshift.rules"      "$pkgdir/usr/lib/udev/rules.d/70-gearshift.rules"
   install -Dm644 "$startdir/data/gearshift-modules.conf"  "$pkgdir/usr/lib/modules-load.d/gearshift.conf"
   install -Dm644 "$startdir/data/gearshiftd.service"      "$pkgdir/usr/lib/systemd/user/gearshiftd.service"
