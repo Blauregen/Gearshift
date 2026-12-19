@@ -369,6 +369,22 @@ SYSTEM = [
 BUTTON_LABELS = {"BTN_LEFT": "Left click", "BTN_RIGHT": "Right click", "BTN_MIDDLE": "Wheel click",
                  "BTN_SIDE": "Back", "BTN_EXTRA": "Forward"}
 MOUSE_BASE = ["BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE", "BTN_SIDE", "BTN_EXTRA"]
+# Mice whose extra buttons we know: (part of the device name, [(evdev name, label), ...]).
+# Input nodes declare 16 buttons whatever the mouse has, so these can't come from evdev.
+MODEL_BUTTONS = [
+    # G502 LIGHTSPEED / HERO in host mode: HID buttons 6-9 (checked on hardware)
+    ("G502", [("BTN_SIDE", "G4 · Back"), ("BTN_EXTRA", "G5 · Forward"), ("BTN_FORWARD", "G6 · Sniper"),
+              ("BTN_BACK", "G7"), ("BTN_TASK", "G8"), ("BTN_0x118", "G9")]),
+]
+
+
+def model_buttons(dev: dict) -> list[tuple[str, str]]:
+    name = (dev.get("name") or "").upper()
+    return next((btns for key, btns in MODEL_BUTTONS if key in name), [])
+
+
+def button_label(dev: dict, name: str) -> str:
+    return dict(model_buttons(dev)).get(name) or BUTTON_LABELS.get(name) or pretty_key(name)
 POINTER_KEYS = {"BTN_LEFT", "BTN_RIGHT"}   # used to click the UI itself: never auto-selected
 
 
@@ -389,6 +405,7 @@ def button_list(dev: dict, assigned: set[str]) -> list[str]:
     names: list[str] = []
     if dev.get("kind") not in ("keyboard", "numpad", "headset"):
         names += [n for n in MOUSE_BASE if n in caps or not caps]
+        names += [n for n, _ in model_buttons(dev) if n not in names]
     names += gkeys
     # buttons only the mouse's button spy reports (G502 G7/G8, sniper ...): always listed
     names += [n for n in dev.get("spy_buttons", []) if isinstance(n, str) and n not in names]
@@ -418,14 +435,15 @@ def describe(action: dict | None, macros: dict) -> str:
 
 
 class ButtonRow(QPushButton):
-    def __init__(self, name):
+    def __init__(self, name, label=None):
         super().__init__()
         self.name = name
+        self.label = label
         self.setObjectName("flat"); self.setCheckable(True)
         self.setMinimumWidth(250)
 
     def set_text(self, assigned):
-        btn = BUTTON_LABELS.get(self.name) or pretty_key(self.name)
+        btn = self.label or BUTTON_LABELS.get(self.name) or pretty_key(self.name)
         self.setText(f"{btn}\n{assigned}")
 
 
@@ -569,7 +587,7 @@ class AssignView(QWidget):
         self.hint.setText("Press a G-key or any key on the keyboard to select it" if kb else
                           "Press a button on your mouse to select it — new buttons are added automatically")
         for n in names:
-            r = ButtonRow(n); r.clicked.connect(lambda _=False, n=n: self.select(n))
+            r = ButtonRow(n, button_label(dev, n)); r.clicked.connect(lambda _=False, n=n: self.select(n))
             self.rowgroup.addButton(r); self.rows_box.addWidget(r)
         self.rows_box.addStretch(1)
         self.warn.setText("" if self.store.status.get("remap", True) else
