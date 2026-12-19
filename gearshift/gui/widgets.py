@@ -321,6 +321,7 @@ class KeyCapture(QLineEdit):
         self.setReadOnly(True)
         self._held: list[str] = []
         self._combo: list[str] = []
+        self.sticky: list[str] = []         # modifiers switched on with ModifierBar
         self._call = None
         self.service_recording = False
         self._poll = QTimer(self); self._poll.setInterval(self.POLL_MS)
@@ -398,18 +399,64 @@ class KeyCapture(QLineEdit):
                 self._combo = []
             self._held.append(n)
             self._combo.append(n)
-            self.setText(" + ".join(pretty_key(k) for k in self._combo))
+            self._show()
 
     def _up(self, n: str, t: float | None):
         if n in self._held:
             self._held.remove(n)
         if not self._held and self._combo:
-            self.captured.emit(list(self._combo))
+            self.captured.emit(self.keys())
+
+    def _show(self):
+        self.setText(" + ".join(pretty_key(k) for k in self.keys()))
+
+    def set_sticky(self, mods: list[str]) -> None:
+        """Modifiers to add to whatever key is pressed. Lets you record Super+L by switching
+        Super on and pressing only L, so the desktop never sees the shortcut."""
+        self.sticky = list(mods)
+        self._show()
+        if self.keys():
+            self.captured.emit(self.keys())
 
     def keys(self) -> list[str]:
         """The last recorded combination (evdev names)."""
-        return list(self._combo)
+        return [m for m in self.sticky if m not in self._combo] + self._combo
 
     def reset(self):
-        self._held, self._combo = [], []
+        self._held, self._combo, self.sticky = [], [], []
         self.clear()
+
+
+MODIFIERS = [("KEY_LEFTCTRL", "CTRL"), ("KEY_LEFTSHIFT", "SHIFT"), ("KEY_LEFTALT", "ALT"), ("KEY_LEFTMETA", "SUPER")]
+
+
+class ModifierBar(QWidget):
+    """Toggle buttons for modifiers that a KeyCapture adds to the key you press."""
+    changed = Signal(list)
+
+    def __init__(self, capture: "KeyCapture | None" = None, parent=None):
+        from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton
+        super().__init__(parent)
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(6)
+        lab = QLabel("Hold:"); lab.setObjectName("muted"); lay.addWidget(lab)
+        self.buttons = {}
+        for key, text in MODIFIERS:
+            b = QPushButton(text); b.setCheckable(True); b.setFocusPolicy(Qt.NoFocus)
+            b.setToolTip(f"Add {pretty_key(key)} to the next key, without pressing it. "
+                         "For shortcuts the desktop would catch, like Super+L.")
+            b.toggled.connect(self._toggled)
+            self.buttons[key] = b; lay.addWidget(b)
+        lay.addStretch(1)
+        if capture is not None:
+            self.changed.connect(capture.set_sticky)
+
+    def mods(self) -> list[str]:
+        return [k for k, b in self.buttons.items() if b.isChecked()]
+
+    def _toggled(self, _):
+        self.changed.emit(self.mods())
+
+    def clear(self):
+        for b in self.buttons.values():
+            b.blockSignals(True); b.setChecked(False); b.blockSignals(False)
+        self.changed.emit([])

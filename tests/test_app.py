@@ -230,3 +230,26 @@ def test_key_capture_says_why_shortcuts_still_fire(qapp):
     assert not cap.start_service() and "no Logitech keyboard" in cap.placeholderText()
     old = KeyCapture(); old.use_service(lambda cmd, **a: {"error": "unknown command record_start"})
     assert not old.start_service() and "restart" in old.placeholderText()
+
+
+def test_super_l_without_pressing_super(qapp, monkeypatch):
+    """Switch SUPER on and press only L: Super+L gets assigned, the desktop never sees it."""
+    w, v = assign_view(monkeypatch)
+    v.cap_mods.buttons["KEY_LEFTMETA"].click()
+    v.cap._down("KEY_L", None); v.cap._up("KEY_L", None)
+    assert v.cap.keys() == ["KEY_LEFTMETA", "KEY_L"] and v.cap_assign.isEnabled()
+    assert v.cap.text() == "Super + L"
+    v.cap_assign.click()
+    assert v._table()["BTN_SIDE"] == {"type": "key", "keys": ["KEY_LEFTMETA", "KEY_L"]}
+    assert v.cap_mods.mods() == [] and v.cap.keys() == []          # cleared for the next one
+
+
+def test_macro_recorder_wraps_keys_in_switched_on_modifiers(qapp):
+    from gearshift.gui.pages import KeyRecorder
+    from gearshift.gui.widgets import ModifierBar
+    rec = KeyRecorder(); rec.record_delays = False
+    bar = ModifierBar(rec)
+    steps = []; rec.step.connect(steps.append)
+    bar.buttons["KEY_LEFTMETA"].click()
+    rec._down("KEY_L", None); rec._up("KEY_L", None)
+    assert steps == [{"down": "KEY_LEFTMETA"}, {"down": "KEY_L"}, {"up": "KEY_L"}, {"up": "KEY_LEFTMETA"}]
