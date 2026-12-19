@@ -98,3 +98,17 @@ def test_daemon_says_why_a_grab_failed(monkeypatch):
     dm.rescan(force=True)
     r = dm.handle({"cmd": "record_start"})
     assert not r["ok"] and "/dev/input/event5" in r["reason"] and "Permission denied" in r["reason"]
+
+
+def test_mouse_clicks_on_a_shared_receiver_still_work_while_recording(monkeypatch):
+    """Keyboard and mouse on one receiver share its input nodes. Recording must not eat the
+    click on STOP (it did, so a macro recording could not be stopped)."""
+    FakeHook.made, FakeHook.closed = [], []
+    monkeypatch.setattr(R, "DeviceHook", FakeHook)
+    r, _ = make()
+    r.record_start({"kb": ["/dev/input/event5"]})
+    h = r.hooks["kb"]
+    click = ev(e.BTN_LEFT, 1); move = SimpleNamespace(type=e.EV_REL, code=0, value=3, sec=1, usec=0)
+    h._event(ev(e.KEY_A, 1)); h._event(click); h._event(move)
+    assert [x["name"] for x in r.record_take()] == ["KEY_A"]
+    assert h.written == [click, move]                   # the click and the movement reach the desktop
