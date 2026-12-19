@@ -184,6 +184,10 @@ class DeviceArt(QWidget):
         self._timer.timeout.connect(self.update)
 
     # -------------------------------------------------------------- inputs
+    def top_button(self) -> str:
+        """The button behind the wheel: G9 (HID button 9) on a G502, button 8 elsewhere."""
+        return "BTN_0x118" if "G502" in (self.dev.get("name") or "").upper() else "BTN_TASK"
+
     def set_device(self, dev: dict):
         self.dev = dev or {}
         self.kind = self.dev.get("kind", self.kind) or "mouse"
@@ -376,7 +380,8 @@ class DeviceArt(QWidget):
         # mode button behind the wheel
         mb = QPainterPath(); mb.addRoundedRect(tr.mapRect(QRectF(45.5, 50, 9, 11)), 2.5 * s / 2.2, 2.5 * s / 2.2)
         p.setPen(QPen(QColor("#0B0C0E"), 1)); p.setBrush(QColor("#2D3037")); p.drawPath(mb)
-        self.hits.append(("BTN_TASK", mb)); self.anchors["BTN_TASK"] = tr.map(QPointF(50, 55.5))
+        top = self.top_button()
+        self.hits.append((top, mb)); self.anchors[top] = tr.map(QPointF(50, 55.5))
 
         # side buttons on the thumb side
         for name, y in (("BTN_EXTRA", 74), ("BTN_SIDE", 92)):
@@ -416,7 +421,7 @@ class DeviceArt(QWidget):
         left_x = bb.left() - 24
         used_r, used_l = [], []
         for name, pt in items:
-            side_right = pt.x() >= bb.center().x() or name in ("BTN_MIDDLE", "BTN_TASK")
+            side_right = pt.x() >= bb.center().x() or name in ("BTN_MIDDLE", self.top_button())
             used = used_r if side_right else used_l
             y = pt.y()
             while any(abs(y - u) < 22 for u in used):
