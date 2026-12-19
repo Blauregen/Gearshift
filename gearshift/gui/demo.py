@@ -30,12 +30,14 @@ HEADSET = {
 class DemoClient:
     def __init__(self):
         self.config = copy.deepcopy(DEFAULT_CONFIG)
-        self.config["profiles"]["Valorant"] = {"apps": ["steam_app_*", "valorant*"], "devices": {
+        self.config["profiles"]["Counter-Strike 2"] = {"apps": ["steam_app_730", "cs2"], "devices": {
             "c547:01": {"dpi_levels": [400, 800, 1600], "dpi_index": 0, "dpi_shift": 200,
                         "lighting": {"all": {"effect": "fixed", "color": "#FF3D5A", "period": 3000,
                                              "brightness": 100}},
                         "assignments": {"BTN_SIDE": {"type": "key", "keys": ["KEY_V"]},
-                                        "BTN_FORWARD": {"type": "dpi_shift"}}}}}
+                                        "BTN_FORWARD": {"type": "dpi_shift"}}},
+            "c33e:ff": {"lighting": {"all": {"effect": "fixed", "color": "#FF3D5A", "period": 3000,
+                                             "brightness": 100}}}}}
         self.config["profiles"]["Blender"] = {"apps": ["blender"], "devices": {}}
         self.config["macros"] = {"Quick build": {"mode": "once", "steps": [{"tap": "KEY_Q"}, {"delay": 30},
                                                                             {"tap": "KEY_E"}]}}
@@ -60,7 +62,7 @@ class DemoClient:
             return {"ok": True}
         if cmd == "list_windows":
             return {"windows": [{"class": "kitty", "title": "zsh"},
-                                {"class": "steam_app_1172470", "title": "Apex Legends"},
+                                {"class": "cs2", "title": "Counter-Strike 2"},
                                 {"class": "firefox", "title": "Mozilla Firefox"}]}
         if cmd == "poll_button":
             return self.press

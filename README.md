@@ -4,7 +4,7 @@
 G-Shift, G-keys, macros, and **per-game profiles that switch automatically**, all in one
 app with a G Hub-style interface.
 
-![Home screen](docs/home.png)
+![A game comes to the front and Gearshift switches profiles by itself](docs/demo.gif)
 
 > Gearshift is an independent community project. It is not affiliated with, endorsed by
 > or supported by Logitech. Logitech, Logitech G, G HUB and LIGHTSPEED are trademarks of
@@ -74,7 +74,7 @@ controlling one device fight each other.
 | KDE Plasma 5/6 | focused window (a small KWin script) |
 | Steam Game Mode / Gamescope, GNOME, Sway, others | the running game: Steam/Proton games by their Steam ID, Lutris/Heroic/Bottles games by their `.exe` name |
 
-Rules look the same on every desktop: `steam_app_1172470` is Apex Legends everywhere, and
+Rules look the same on every desktop: `steam_app_730` is Counter-Strike 2 under Steam, and
 wildcards work (`steam_app_*`). Prefix a rule with `title:` to match the window title with a
 regex instead. To force a detection method, run
 `gearshiftd --app-detection hyprland|kwin|games`.

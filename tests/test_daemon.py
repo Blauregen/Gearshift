@@ -22,14 +22,14 @@ def test_app_switch_applies_profile(monkeypatch):
     g.report_rates = F.report_rates(hid); g.zones = F.light_zones(hid)
     dm.mgr.devices[g.uid] = g
     dm.cfg.data["profiles"]["Desktop"]["devices"][g.uid] = {"dpi_levels": [1600, 3200], "dpi_index": 0}
-    dm.cfg.data["profiles"]["Apex"] = {"apps": ["steam_app_1172470"], "devices": {g.uid: {
+    dm.cfg.data["profiles"]["CS2"] = {"apps": ["steam_app_730"], "devices": {g.uid: {
         "dpi_levels": [400, 800], "dpi_index": 1, "report_rate": 500, "dpi_shift": 200,
         "lighting": {"all": {"effect": "fixed", "color": "#FF0000"}}}}}
     dm.on_window("kitty", "zsh")
     dm.apply_profile("Desktop")
     assert fake.dpi == 1600 and fake.mode == 2
-    dm.on_window("steam_app_1172470", "Apex Legends")
-    assert dm.profile == "Apex"
+    dm.on_window("steam_app_730", "Counter-Strike 2")
+    assert dm.profile == "CS2"
     assert fake.dpi == 800 and fake.rate_ms == 2
     assert fake.effects_set[-1][2:5] == bytes([255, 0, 0])
     dm._special(g.uid, "dpi_shift", True);  assert fake.dpi == 200

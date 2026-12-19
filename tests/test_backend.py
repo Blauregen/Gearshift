@@ -89,17 +89,17 @@ def test_receiver_slot_routing():
 def test_profile_matching():
     with tempfile.TemporaryDirectory() as d:
         c = Config(os.path.join(d, "c.json"))
-        c.data["profiles"]["Valorant"] = {"apps": ["steam_app_*", "valorant*"], "devices": {
+        c.data["profiles"]["CS2"] = {"apps": ["steam_app_*", "cs2*"], "devices": {
             "c547:01": {"dpi_levels": [400, 800]}}}
         c.data["profiles"]["Blender"] = {"apps": ["title:.* - Blender"], "devices": {}}
         c.save()
         c = Config(os.path.join(d, "c.json"))
-        assert c.profile_for("steam_app_1172470", "x") == "Valorant"
-        assert c.profile_for("VALORANT-Win64", "") == "Valorant"
+        assert c.profile_for("steam_app_730", "x") == "CS2"
+        assert c.profile_for("cs2", "") == "CS2"
         assert c.profile_for("blender", "scene.blend - Blender") == "Blender"
         assert c.profile_for("kitty", "zsh") == "Desktop"
-        assert c.device_settings("Valorant", "c547:01")["dpi_levels"] == [400, 800]
-        assert c.device_settings("Valorant", "other")["dpi_levels"] == [800, 1600, 3200]
+        assert c.device_settings("CS2", "c547:01")["dpi_levels"] == [400, 800]
+        assert c.device_settings("CS2", "other")["dpi_levels"] == [800, 1600, 3200]
         c.data["locked_profile"] = "Blender"
         assert c.profile_for("steam_app_1", "") == "Blender"
 
