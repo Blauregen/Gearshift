@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 from .art import DeviceArt
 from ..config import bank_key
-from .widgets import BatteryBadge, ColorField, DpiTrack, KeyCapture, ModifierBar, Swatch, icon, pretty_key
+from .widgets import (BatteryBadge, ColorField, DpiTrack, KeyCapture, ModifierBar, Swatch, icon, pretty_key,
+                      record_button)
 
 
 def label(text, obj=None):
@@ -503,15 +504,18 @@ class AssignView(QWidget):
         # recorded keys wait for ASSIGN, so a wrong press never changes the button
         self.cap = KeyCapture(); self.cap.captured.connect(self._key_captured)
         self.cap.use_service(store.call)
+        self.cap.stop_after_combo = True         # one combination per ASSIGN
+        self.cap_rec = record_button(self.cap)
         self.cap_assign = QPushButton("ASSIGN"); self.cap_assign.setObjectName("primary")
         self.cap_assign.setEnabled(False); self.cap_assign.clicked.connect(self._assign_captured)
         cap_clear = QPushButton("CLEAR"); cap_clear.clicked.connect(self._clear_captured)
         self.cap_mods = ModifierBar(self.cap)
-        self.pages.addWidget(vbox(label("Record a keystroke or key combination, then press ASSIGN. Keys are "
+        self.pages.addWidget(vbox(label("Press ● RECORD and a keystroke or key combination, then ASSIGN. Keys are "
                                         "stored by physical position, so your German layout works. If the "
                                         "desktop catches a shortcut (Super+L locks the screen), switch the "
                                         "modifier on below and press only the key.", "muted"),
-                                  self.cap, self.cap_mods, hbox(cap_clear, "stretch", self.cap_assign), "stretch"))
+                                  hbox(self.cap_rec, self.cap), self.cap_mods,
+                                  hbox(cap_clear, "stretch", self.cap_assign), "stretch"))
         self.pages.widget(1).findChild(QLabel).setWordWrap(True)
         # actions (run a command / app)
         self.cmd_edit = QLineEdit(); self.cmd_edit.setPlaceholderText("e.g. obs, spotify, hyprctl dispatch ...")
@@ -695,10 +699,15 @@ class AssignView(QWidget):
 
     def _refresh_macros(self):
         # keep the selection: refreshing after every edit used to drop it, so EDIT did nothing
+        names = list(self.store.config.get("macros", {}))
+        if names == [self.macro_list.item(i).text() for i in range(self.macro_list.count())]:
+            # nothing to change: rebuilding on every save (a click assigns the macro and saves)
+            # destroyed the item between the two clicks of a double-click, so it never opened
+            return
         cur = self.macro_list.currentItem()
         keep = cur.text() if cur else None
         self.macro_list.clear()
-        for name in self.store.config.get("macros", {}):
+        for name in names:
             self.macro_list.addItem(name)
             if name == keep:
                 self.macro_list.setCurrentRow(self.macro_list.count() - 1)
@@ -808,7 +817,8 @@ class MacroEditor(QDialog):
         l.addWidget(self.name_edit)
         l.addWidget(label("REPEAT", "h2")); l.addWidget(self.mode)
         self.rec_mods = ModifierBar(self.rec)
-        l.addWidget(label("RECORD", "h2")); l.addWidget(self.rec); l.addWidget(self.rec_mods)
+        self.rec_btn = record_button(self.rec)
+        l.addWidget(label("RECORD", "h2")); l.addWidget(hbox(self.rec_btn, self.rec)); l.addWidget(self.rec_mods)
         l.addWidget(self.auto_delay)
         l.addWidget(label("STEPS", "h2")); l.addWidget(self.steps, 1)
         l.addWidget(hbox(self.delay, add_delay, rm, clear))
@@ -842,7 +852,8 @@ class KeyRecorder(KeyCapture):
 
     def __init__(self):
         super().__init__()
-        self.setPlaceholderText("Click here and type to record")
+        self.idle_text = "Press ● RECORD to start"
+        self.setPlaceholderText(self.idle_text)
         self.record_delays = True
         self._t = None          # (clock, time) of the last event
         self._keys_down: set[str] = set()
@@ -879,9 +890,11 @@ class KeyRecorder(KeyCapture):
     def set_sticky(self, mods):
         self.sticky = list(mods)        # nothing to show: the steps list is the display
 
-    def focusOutEvent(self, ev):
-        super().focusOutEvent(ev)
-        self._t = None; self.setText("")
+    def stop(self):
+        was = self.armed
+        super().stop()
+        if was:
+            self._t = None; self._keys_down = set(); self._mods_down = []; self.setText("")
 
 
 # ---------------------------------------------------------------------- sensitivity

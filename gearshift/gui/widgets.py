@@ -313,11 +313,16 @@ class KeyCapture(QLineEdit):
     shortcut such as Alt+F4 or Super is not also run by the desktop. Other keyboards still
     come in through Qt as before."""
     captured = Signal(list)
+    recording_changed = Signal(bool)
     POLL_MS = 50
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setPlaceholderText("Click here and press a key combination")
+        self.idle_text = "Press ● RECORD to start"
+        self.setPlaceholderText(self.idle_text)
+        self.armed = False                  # recording only between start() and stop()
+        self._stopping = False
+        self.stop_after_combo = False
         self.setReadOnly(True)
         self._held: list[str] = []
         self._combo: list[str] = []
@@ -352,8 +357,8 @@ class KeyCapture(QLineEdit):
     def stop_service(self) -> None:
         if self.service_recording:
             self._poll.stop()
-            self._poll_service()            # keys released just before focus left
             self.service_recording = False
+            self._poll_service()            # keys released just before recording stopped
             if self._call:
                 self._call("record_stop")
 
@@ -362,24 +367,51 @@ class KeyCapture(QLineEdit):
         if not r:
             return
         for ev in r.get("events", []):
+            if not self.armed:
+                break
             (self._down if ev.get("down") else self._up)(ev["name"], ev.get("t"))
         if not r.get("recording", True) and self.service_recording:
             self._poll.stop(); self.service_recording = False
 
-    def focusInEvent(self, ev):
-        super().focusInEvent(ev)
-        self.start_service()
+    # ---------------------------------------------------------------- start / stop
+    def start(self) -> None:
+        """Start recording (the ● RECORD button). Keys go to this field until stop():
+        Esc, Enter and Tab are recorded too, so stopping is a click, never a key."""
+        if self.armed:
+            return
+        self.armed = True
+        self._held = []
+        self.setPlaceholderText("Recording… click ■ STOP to finish")
+        self.setFocus()
+        self.start_service()                # may replace the placeholder with a warning
+        self.recording_changed.emit(True)
+
+    def stop(self) -> None:
+        if not self.armed or self._stopping:
+            return
+        self._stopping = True               # the last poll below can complete a combo and call stop()
+        try:
+            self.stop_service()
+        finally:
+            self._stopping = False
+        self.armed = False
+        self._held = []
+        self.setPlaceholderText(self.idle_text)
+        self.recording_changed.emit(False)
 
     def focusOutEvent(self, ev):
-        self.stop_service()
+        self.stop()                         # clicking anywhere else ends recording too
         super().focusOutEvent(ev)
 
     def hideEvent(self, ev):
-        self.stop_service()
+        self.stop()                         # dialog closed or tab switched
         super().hideEvent(ev)
 
     # ---------------------------------------------------------------- keys
     def keyPressEvent(self, ev):
+        if not self.armed:
+            ev.ignore()                     # not recording: Esc closes the dialog, Tab moves on
+            return
         if ev.isAutoRepeat():
             return
         n = evdev_name(ev.nativeScanCode())
@@ -387,6 +419,9 @@ class KeyCapture(QLineEdit):
             self._down(n, None)
 
     def keyReleaseEvent(self, ev):
+        if not self.armed:
+            ev.ignore()
+            return
         if ev.isAutoRepeat():
             return
         n = evdev_name(ev.nativeScanCode())
@@ -406,6 +441,8 @@ class KeyCapture(QLineEdit):
             self._held.remove(n)
         if not self._held and self._combo:
             self.captured.emit(self.keys())
+            if self.stop_after_combo:
+                self.stop()
 
     def _show(self):
         self.setText(" + ".join(pretty_key(k) for k in self.keys()))
@@ -423,8 +460,22 @@ class KeyCapture(QLineEdit):
         return [m for m in self.sticky if m not in self._combo] + self._combo
 
     def reset(self):
+        self.stop()
         self._held, self._combo, self.sticky = [], [], []
         self.clear()
+
+
+def record_button(capture: "KeyCapture", idle: str = "● RECORD", busy: str = "■ STOP"):
+    """The one way to start and stop a KeyCapture. Never takes focus, so clicking STOP
+    doesn't end the recording through focus-out before it has seen the click."""
+    from PySide6.QtWidgets import QPushButton
+    b = QPushButton(idle); b.setCheckable(True); b.setFocusPolicy(Qt.NoFocus)
+    b.clicked.connect(lambda on: capture.start() if on else capture.stop())
+
+    def show(on):
+        b.setChecked(on); b.setText(busy if on else idle)
+    capture.recording_changed.connect(show)
+    return b
 
 
 MODIFIERS = [("KEY_LEFTCTRL", "CTRL"), ("KEY_LEFTSHIFT", "SHIFT"), ("KEY_LEFTALT", "ALT"), ("KEY_LEFTMETA", "SUPER")]

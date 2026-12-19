@@ -148,12 +148,13 @@ def test_key_capture_records_through_service(qapp):
     svc = FakeService()
     cap = KeyCapture(); cap.use_service(svc)
     got = []; cap.captured.connect(got.append)
-    assert cap.start_service() and cap.service_recording
+    cap.start()
+    assert cap.armed and cap.service_recording
     svc.queue = [{"name": "KEY_LEFTALT", "down": True, "t": 1.0}, {"name": "KEY_F4", "down": True, "t": 1.1},
                  {"name": "KEY_F4", "down": False, "t": 1.2}, {"name": "KEY_LEFTALT", "down": False, "t": 1.3}]
     cap._poll_service()
     assert got == [["KEY_LEFTALT", "KEY_F4"]] and "F4" in cap.text()
-    cap.stop_service()
+    cap.stop()
     assert svc.calls[-1] == "record_stop" and not cap.service_recording
 
 
@@ -162,7 +163,7 @@ def test_key_capture_falls_back_to_qt_without_service_keyboard(qapp):
     svc = FakeService(ok=False)
     cap = KeyCapture(); cap.use_service(svc)
     assert not cap.start_service()
-    cap.stop_service()
+    cap.stop()
     assert "record_stop" not in svc.calls
 
 
@@ -171,12 +172,12 @@ def test_macro_recorder_uses_kernel_timestamps(qapp):
     svc = FakeService()
     rec = KeyRecorder(); rec.use_service(svc)
     steps = []; rec.step.connect(steps.append)
-    rec.start_service()
+    rec.start()
     svc.queue = [{"name": "KEY_LEFTALT", "down": True, "t": 10.0}, {"name": "KEY_F4", "down": True, "t": 10.12},
                  {"name": "KEY_F4", "down": False, "t": 10.2}]
     rec._poll_service()
     assert steps == [{"down": "KEY_LEFTALT"}, {"delay": 120}, {"down": "KEY_F4"}, {"delay": 80}, {"up": "KEY_F4"}]
-    rec.stop_service()
+    rec.stop()
 
 
 def test_macro_editor_records_through_the_store(qapp, monkeypatch):
@@ -269,3 +270,71 @@ def test_reopening_after_update_starts_the_new_version(qapp, monkeypatch):
     w.updates.changed = lambda: True
     w.bring_up()
     assert not w.isVisible() and calls == [(None, ["--hidden"])]   # restarts, shown this time
+
+
+def _click_twice(qapp, lw, button):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    vp = lw.viewport()
+    for t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick,
+              QEvent.MouseButtonRelease):
+        p = QPointF(lw.visualItemRect(lw.item(0)).center())
+        QApplication.sendEvent(vp, QMouseEvent(t, p, vp.mapToGlobal(p), button,
+                                               Qt.NoButton if t == QEvent.MouseButtonRelease else button,
+                                               Qt.NoModifier))
+        qapp.processEvents()
+
+
+def test_left_double_click_opens_the_macro(qapp, monkeypatch):
+    """The first click assigns the macro and saves; that must not rebuild the list under the
+    second click (it did, so only a double right-click opened the editor)."""
+    from PySide6.QtCore import Qt
+    from gearshift.gui import pages as P
+    w, v = assign_view(monkeypatch)
+    w.show(); w.device.show_view("assign"); v.tabgroup.button(3).click(); qapp.processEvents()
+    opened = []
+    monkeypatch.setattr(P.MacroEditor, "exec", lambda self: opened.append(self.name) or 0)
+    _click_twice(qapp, v.macro_list, Qt.LeftButton)
+    assert opened == ["Quick build"]
+    assert v._table()["BTN_SIDE"] == {"type": "macro", "macro": "Quick build"}
+
+
+def test_macro_list_still_follows_renames(qapp, monkeypatch):
+    w, v = assign_view(monkeypatch)
+    v.store.config["macros"]["Other"] = {"mode": "once", "steps": []}
+    v.store.commit()
+    assert [v.macro_list.item(i).text() for i in range(v.macro_list.count())] == ["Quick build", "Other"]
+
+
+def test_record_button_starts_and_stops_and_esc_is_recorded(qapp):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from gearshift.gui.pages import KeyRecorder
+    from gearshift.gui.widgets import record_button
+    svc = FakeService()
+    rec = KeyRecorder(); rec.use_service(svc)
+    btn = record_button(rec)
+    steps = []; rec.step.connect(steps.append)
+    esc = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier, 9, 0, 0)    # scan code 9 = Esc (X11/xkb)
+    rec.keyPressEvent(esc)
+    assert steps == [] and not esc.isAccepted()          # not recording: Esc goes to the dialog
+    btn.click()
+    assert rec.armed and btn.text() == "■ STOP" and "record_start" in svc.calls
+    svc.queue = [{"name": "KEY_ESC", "down": True, "t": 1.0}, {"name": "KEY_ESC", "down": False, "t": 1.1}]
+    rec._poll_service()
+    assert {"down": "KEY_ESC"} in steps and rec.armed    # Esc is a step, recording goes on
+    btn.click()
+    assert not rec.armed and btn.text() == "● RECORD" and svc.calls[-1] == "record_stop"
+
+
+def test_keys_tab_stops_after_one_combination(qapp, monkeypatch):
+    w, v = assign_view(monkeypatch)
+    svc = FakeService(); v.cap.use_service(svc)
+    v.cap_rec.click()
+    assert v.cap.armed
+    svc.queue = [{"name": "KEY_LEFTCTRL", "down": True, "t": 1.0}, {"name": "KEY_K", "down": True, "t": 1.1},
+                 {"name": "KEY_K", "down": False, "t": 1.2}, {"name": "KEY_LEFTCTRL", "down": False, "t": 1.3},
+                 {"name": "KEY_A", "down": True, "t": 2.0}]           # after the combo: not recorded
+    v.cap._poll_service()
+    assert not v.cap.armed and v.cap.keys() == ["KEY_LEFTCTRL", "KEY_K"] and v.cap_assign.isEnabled()
+    assert svc.calls.count("record_stop") == 1 and v.cap_rec.text() == "● RECORD"
