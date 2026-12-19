@@ -1,17 +1,31 @@
 """gearshift - the GUI."""
 from __future__ import annotations
 
+import os
 import sys
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QSettings, QSize, Qt
+from PySide6.QtGui import QAction, QIcon
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton,
-                               QStackedWidget, QVBoxLayout, QWidget)
+                               QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from .pages import DevicePage, HomePage, ProfilesPage, label
 from .store import Store
 from .theme import QSS
 from .widgets import icon
+
+ICON_FILE = os.path.join(os.path.dirname(__file__), "gearshift.svg")
+
+
+def app_icon() -> QIcon:
+    """The installed theme icon if there is one, else the copy shipped with the package,
+    so the window and tray never end up without an icon (issue #2)."""
+    return QIcon.fromTheme("gearshift", QIcon(ICON_FILE))
+
+
+def instance_key() -> str:
+    return f"gearshift-gui-{os.getuid()}" + ("-demo" if "--demo" in sys.argv else "")
 
 
 class MainWindow(QMainWindow):
@@ -20,6 +34,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Gearshift")
         self.resize(1280, 800)
         self.store = Store(client)
+        self.tray = None
+        self._quitting = False
         root = QWidget(); root.setObjectName("root"); self.setCentralWidget(root)
         v = QVBoxLayout(root); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
 
@@ -38,6 +54,11 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         a = QAction("Rescan devices", self); a.triggered.connect(lambda: self.store.call("rescan")); menu.addAction(a)
         a = QAction("Follow active app", self); a.triggered.connect(self.follow_active); menu.addAction(a)
+        self.settings = QSettings("gearshift", "gearshift")
+        self.tray_action = QAction("Keep running in the tray when closed", self, checkable=True)
+        self.tray_action.setChecked(self.settings.value("close_to_tray", True, type=bool))
+        self.tray_action.toggled.connect(lambda on: self.settings.setValue("close_to_tray", on))
+        menu.addSeparator(); menu.addAction(self.tray_action)
         gear.clicked.connect(lambda: menu.exec(gear.mapToGlobal(gear.rect().bottomLeft())))
         t.addWidget(logo); t.addWidget(brand); t.addStretch(1); t.addWidget(mid); t.addStretch(1); t.addWidget(gear)
         v.addWidget(top)
@@ -65,7 +86,68 @@ class MainWindow(QMainWindow):
         self.store.status_changed.connect(self.update_header)
         self.store.config_changed.connect(self.update_header)
         self.store.start()
+        self._setup_tray()
         self.update_header()
+
+    # ------------------------------------------------------------------ tray (issue #1)
+    def _setup_tray(self):
+        self.tray_action.setVisible(QSystemTrayIcon.isSystemTrayAvailable())
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return                           # no tray host (e.g. no bar running): plain window
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        m = QMenu(self)
+        self.tray_toggle = m.addAction("Hide Gearshift", self.toggle_window)
+        m.addSeparator()
+        self.tray_profile = m.addAction(""); self.tray_profile.setEnabled(False)
+        m.addSeparator()
+        m.addAction("Quit Gearshift", self.quit)
+        m.aboutToShow.connect(self._refresh_tray_menu)
+        self.tray.setContextMenu(m)
+        self.tray.activated.connect(self._tray_clicked)
+        self.tray.show()
+
+    def _refresh_tray_menu(self):
+        self.tray_toggle.setText("Hide Gearshift" if self.isVisible() and not self.isMinimized()
+                                 else "Show Gearshift")
+
+    def _tray_clicked(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.toggle_window()
+
+    def toggle_window(self):
+        if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
+            self.hide()
+        else:
+            self.bring_up()
+
+    def bring_up(self):
+        self.show()
+        self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
+        self.raise_()
+        self.activateWindow()
+
+    def quit(self):
+        self._quitting = True
+        if self.tray:
+            self.tray.hide()
+        QApplication.quit()
+
+    def keeps_running_in_tray(self) -> bool:
+        return bool(self.tray and self.tray.isVisible() and self.tray_action.isChecked())
+
+    def closeEvent(self, ev):
+        if not self._quitting and self.keeps_running_in_tray():
+            ev.ignore()
+            self.hide()
+            if not self.settings.value("tray_hint_shown", False, type=bool):
+                self.settings.setValue("tray_hint_shown", True)
+                self.tray.showMessage("Gearshift is still running",
+                                      "Open it again or quit it from the tray icon.", app_icon(), 4000)
+            return
+        if self.tray:
+            self.tray.hide()
+        ev.accept()
+        QApplication.quit()
 
     def update_header(self):
         st = self.store.status
@@ -84,6 +166,10 @@ class MainWindow(QMainWindow):
             self.sub.setText("persistent profile")
         else:
             self.sub.setText(f"active · {win}")
+        if self.tray:
+            text = f"Profile: {active or editing}"
+            self.tray.setToolTip(f"Gearshift\n{text}" + ("" if not self.store.offline else "\nservice not running"))
+            self.tray_profile.setText(text)
         if self.stack.currentWidget() is self.device and self.device.uid:
             if not self.store.device(self.device.uid):
                 self.go_home()
@@ -117,11 +203,24 @@ def main():
     import argparse
     ap = argparse.ArgumentParser(prog="gearshift")
     ap.add_argument("--demo", action="store_true", help="run against fake devices (no daemon needed)")
+    ap.add_argument("--hidden", action="store_true", help="start in the tray (e.g. for autostart)")
     args, rest = ap.parse_known_args()
     app = QApplication([sys.argv[0]] + rest)
     app.setApplicationName("Gearshift")
     app.setDesktopFileName("gearshift")
+    app.setWindowIcon(app_icon())
+    app.setQuitOnLastWindowClosed(False)     # closing may only hide to the tray
     app.setStyleSheet(QSS)
+    # one window per user: launching again brings the running one back (e.g. from the tray)
+    probe = QLocalSocket()
+    probe.connectToServer(instance_key())
+    if probe.waitForConnected(300):
+        probe.write(b"show\n"); probe.flush(); probe.waitForBytesWritten(300)
+        probe.disconnectFromServer()
+        return
+    QLocalServer.removeServer(instance_key())          # left over from a crash
+    server = QLocalServer()
+    server.listen(instance_key())
     if args.demo:
         from .demo import DemoClient
         client = DemoClient()
@@ -129,7 +228,15 @@ def main():
         from ..ipc import Client
         client = Client()
     w = MainWindow(client)
-    w.show()
+
+    def on_second_launch():
+        conn = server.nextPendingConnection()
+        if conn:
+            conn.disconnected.connect(conn.deleteLater)
+            w.bring_up()
+    server.newConnection.connect(on_second_launch)
+    if not (args.hidden and w.tray):
+        w.show()
     sys.exit(app.exec())
 
 
