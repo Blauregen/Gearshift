@@ -47,6 +47,11 @@ QListWidget::item:selected {{ background: {PANEL_2}; color: {ACCENT}; }}
 QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: 2px; }}
 QSlider::handle:horizontal {{ background: {TEXT}; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}
+QSlider::groove:vertical {{ width: 4px; background: {LINE}; border-radius: 2px; }}
+QSlider::add-page:vertical {{ background: {LINE}; border-radius: 2px; }}
+QSlider::handle:vertical {{ background: {TEXT}; width: 14px; height: 14px; margin: 0 -5px; border-radius: 7px; }}
+QSlider::handle:disabled {{ background: {MUTED}; }}
+QSlider::sub-page:horizontal:disabled {{ background: {LINE}; }}
 QScrollArea {{ border: none; background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QAbstractScrollArea {{ background: transparent; }}

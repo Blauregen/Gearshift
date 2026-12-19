@@ -14,7 +14,8 @@ Schema (all keys optional except where noted):
           "report_rate": 1000,
           "lighting": {"all": {"effect": "fixed", "color": "#00B4FF", "period": 3000, "brightness": 100}},
           "assignments":       {"BTN_SIDE": {"type": "key", "keys": ["KEY_LEFTCTRL", "KEY_C"]}},
-          "assignments_shift": {"BTN_SIDE": {"type": "media", "key": "KEY_PLAYPAUSE"}}
+          "assignments_shift": {"BTN_SIDE": {"type": "media", "key": "KEY_PLAYPAUSE"}},
+          "sidetone": 30, "eq": [4, 2, 0, 0, -2], "auto_off": 30          # headsets
         }
       }
     }
@@ -45,6 +46,10 @@ DEFAULT_DEVICE = {
     "lighting": {},          # empty = leave the device's own lighting alone
     "assignments": {},
     "assignments_shift": {},
+    # headsets; None = leave the headset's own value alone
+    "sidetone": None,        # 0..100
+    "eq": None,              # dB per band, as many values as the headset has bands
+    "auto_off": None,        # minutes, 0 = never
 }
 
 DEFAULT_CONFIG = {

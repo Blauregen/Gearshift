@@ -39,6 +39,7 @@ class HidrawInfo:
     supports_hidpp: bool  # report descriptor declares 0x10/0x11 reports
     sysdev: str = ""      # sysfs HID device directory
     dj_parent: str = ""   # for a device paired to a receiver: the receiver's sysfs HID dir
+    long_only: bool = False  # declares 0x11 but no 0x10 reports (headsets): never send short ones
 
 
 def _read(path: str) -> str:
@@ -49,14 +50,24 @@ def _read(path: str) -> str:
         return ""
 
 
-def _descriptor_has_hidpp(sysdev: str) -> bool:
-    """HID++ capable interfaces declare vendor reports 0x10 / 0x11 (Report ID item 0x85)."""
+def _report_descriptor(sysdev: str) -> bytes:
     try:
         with open(os.path.join(sysdev, "report_descriptor"), "rb") as f:
-            desc = f.read()
+            return f.read()
     except OSError:
-        return False
+        return b""
+
+
+def _descriptor_has_hidpp(sysdev: str) -> bool:
+    """HID++ capable interfaces declare vendor reports 0x10 / 0x11 (Report ID item 0x85)."""
+    desc = _report_descriptor(sysdev)
     return b"\x85\x10" in desc or b"\x85\x11" in desc
+
+
+def _descriptor_long_only(sysdev: str) -> bool:
+    """Wireless headsets declare only the long report: a short one written there is refused."""
+    desc = _report_descriptor(sysdev)
+    return b"\x85\x11" in desc and b"\x85\x10" not in desc
 
 
 _HID_DIR = re.compile(r"^[0-9A-F]{4}:[0-9A-F]{4}:[0-9A-F]{4}\.[0-9A-F]{4}$")
@@ -95,7 +106,7 @@ def enumerate_hidraw(vendor: int = LOGITECH_VID) -> list[HidrawInfo]:
             path=f"/dev/{node}", vid=vid, pid=pid,
             name=props.get("HID_NAME", "Unknown"), interface=iface, bus=bus,
             supports_hidpp=_descriptor_has_hidpp(sysdev),
-            sysdev=sysdev, dj_parent=_dj_parent(sysdev),
+            sysdev=sysdev, dj_parent=_dj_parent(sysdev), long_only=_descriptor_long_only(sysdev),
         ))
     return out
 
@@ -110,6 +121,7 @@ class HidrawTransport:
 
     def __init__(self, path: str):
         self.path = path
+        self.long_only = False      # set for long-report-only nodes: every request goes out long
         self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         self._lock = threading.Lock()
         self._pending: dict[tuple, list] = {}

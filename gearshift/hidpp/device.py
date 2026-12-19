@@ -53,7 +53,7 @@ class HidppDevice:
     # -- low level ---------------------------------------------------------
     def _send(self, feat_index: int, fn: int, params: bytes, long: bool, timeout: float) -> bytes:
         fnsw = ((fn & 0x0F) << 4) | SW_ID
-        if not long and len(params) <= 3:
+        if not long and len(params) <= 3 and not getattr(self.t, "long_only", False):
             pkt = bytes([REPORT_SHORT, self.index, feat_index, fnsw]) + params.ljust(3, b"\0")
         else:
             pkt = bytes([REPORT_LONG, self.index, feat_index, fnsw]) + params[:16].ljust(16, b"\0")
@@ -118,7 +118,10 @@ class HidppDevice:
 
     def version(self, feature_id: int) -> int:
         self.feature_index(feature_id)
-        return self._versions.get(feature_id, 0)
+        if feature_id not in self._versions:     # known from the feature table: ask root
+            r = self.call_index(0, 0, struct.pack(">H", feature_id))
+            self._versions[feature_id] = r[2]
+        return self._versions[feature_id]
 
     def call(self, feature_id: int, fn: int, *params, long=False, timeout=1.0) -> bytes:
         idx = self.feature_index(feature_id)

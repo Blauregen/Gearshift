@@ -22,9 +22,13 @@ KEYBOARD = {
     "mbank": 1, "button_names": [],
 }
 HEADSET = {
-    "uid": "0af7:ff", "name": "PRO X 2", "kind": "headset", "wireless": True, "features": [], "dpi": None,
-    "report_rates": [], "zones": [], "battery": {"percent": 63, "charging": False, "full": False},
+    "uid": "sn-0ab57330", "name": "G733", "kind": "headset", "wireless": True, "features": [], "dpi": None,
+    "report_rates": [], "zones": [{"index": 0, "location": "primary", "effects": ["off", "fixed", "cycle", "breathing"]},
+                                  {"index": 1, "location": "logo", "effects": ["off", "fixed", "cycle", "breathing"]}],
+    "battery": {"percent": 63, "charging": False, "full": False},
     "dpi_index": 0, "gkeys": 0, "button_names": [],
+    "audio": {"sidetone": True, "auto_off": True,
+              "eq": {"bands": [80, 240, 750, 2200, 6600], "min": -12, "max": 12}},
 }
 
 

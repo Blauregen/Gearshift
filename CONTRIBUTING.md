@@ -33,7 +33,7 @@ gearshiftd -v                          # the real service (stop the installed on
 |---|---|
 | `gearshift/hidpp/transport.py` | hidraw I/O, request/response matching, packet trace |
 | `gearshift/hidpp/device.py` | HID++ 2.0 feature discovery and calls, error codes |
-| `gearshift/hidpp/features.py` | one function per HID++ feature (DPI, lighting, battery, G-keys …) |
+| `gearshift/hidpp/features.py` | one function per HID++ feature (DPI, lighting, battery, G-keys, headset sidetone/EQ …) |
 | `gearshift/hidpp/manager.py` | finding devices, receivers, hotplug, device ids |
 | `gearshift/daemon.py` | the service: applying profiles, actions, IPC |
 | `gearshift/remap.py` | button grab, assignments, G-Shift, macros, press-to-select |
@@ -41,7 +41,7 @@ gearshiftd -v                          # the real service (stop the installed on
 | `gearshift/appwatch.py` | which app is in front (Hyprland, KWin, running games) |
 | `gearshift/config.py` | profile storage |
 | `gearshift/gui/` | the PySide6 interface |
-| `tests/fake_device.py` | simulated mouse, keyboard, receiver: add your device here |
+| `tests/fake_device.py` | simulated mouse, keyboard, headset, receiver: add your device here |
 
 ## Adding support for a feature
 

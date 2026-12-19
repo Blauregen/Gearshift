@@ -230,3 +230,65 @@ class FakeChild:
         else:
             resp = self.device.handle(data)
         return resp if match(resp) else None
+
+
+class FakeHeadset(FakeMouse):
+    """A wireless headset on its own USB dongle (G533/G733/G935 style): long reports only,
+    battery over 0x1F20, sidetone 0x8300, a 5-band equalizer 0x8310, two light zones."""
+
+    BANDS = [80, 240, 750, 2200, 6600]
+
+    def __init__(self):
+        super().__init__(index=0xFF, name="G733 Gaming Headset")
+        self.features = [0x0000, 0x0001, 0x0003, 0x0005, 0x1F20, 0x8070, 0x8300, 0x8310]
+        self.kind = 8
+        self.serial = b"\x0a\xb5\x73\x30"
+        self.on = True
+        self.mv, self.charging = 3990, False
+        self.sidetone, self.eq, self.auto_off = 40, [0, 0, 0, 0, 0], 10
+        self.short_writes = 0
+
+    def handle(self, pkt):
+        if pkt[0] == 0x10:                     # not in its report descriptor
+            self.short_writes += 1
+            raise OSError(32, "Broken pipe")
+        fidx, fnsw = pkt[2], pkt[3]
+        fn, p = fnsw >> 4, pkt[4:]
+        fid = self.features[fidx] if fidx < len(self.features) else None
+        out = bytearray(16)
+        if fid == 0x0000 and fn == 0:
+            want = int.from_bytes(p[:2], "big")
+            if want in self.features:
+                out[0], out[2] = self.features.index(want), 2 if want == 0x1F20 else 0
+        elif fid == 0x1F20 and fn == 0:
+            if not self.on:
+                return bytes([0x11, 0xFF, 0xFF, fidx, fnsw, 0x05]) + bytes(14)
+            out[0:3] = self.mv.to_bytes(2, "big") + bytes([0x01 | (0x02 if self.charging else 0)])
+        elif fid == 0x1F20 and fn == 1:
+            out[0] = self.auto_off
+        elif fid == 0x1F20 and fn == 2:
+            self.auto_off = p[0]
+        elif fid == 0x8300 and fn == 0:
+            out[0] = self.sidetone
+        elif fid == 0x8300 and fn == 1:
+            self.sidetone = p[0]
+        elif fid == 0x8310 and fn == 0:
+            out[0:5] = bytes([len(self.BANDS), 12, 0, 0, 0])
+        elif fid == 0x8310 and fn == 1:
+            out[0] = p[0]
+            for i, f in enumerate(self.BANDS[p[0]:p[0] + 7]):
+                out[1 + 2 * i:3 + 2 * i] = f.to_bytes(2, "big")
+        elif fid == 0x8310 and fn == 2:
+            out[0:len(self.eq)] = bytes(g & 0xFF for g in self.eq)
+        elif fid == 0x8310 and fn == 3:
+            assert p[0] == 0x02
+            self.eq = [int.from_bytes(p[1 + i:2 + i], "big", signed=True) for i in range(len(self.BANDS))]
+        else:
+            return super().handle(pkt)
+        return bytes([0x11, 0xFF, fidx, fnsw]) + bytes(out)
+
+    def adc_event(self) -> bytes:
+        """What the headset sends when it is switched on or off."""
+        idx = self.features.index(0x1F20)
+        flags = (0x01 | (0x02 if self.charging else 0)) if self.on else 0
+        return bytes([0x11, 0xFF, idx, 0x00]) + self.mv.to_bytes(2, "big") + bytes([flags]) + bytes(13)

@@ -18,6 +18,7 @@ F_NAME = 0x0005
 F_BATTERY_STATUS = 0x1000
 F_BATTERY_VOLTAGE = 0x1001
 F_UNIFIED_BATTERY = 0x1004
+F_ADC_MEASUREMENT = 0x1F20      # headsets: battery voltage, active/inactive, auto power-off
 F_REPROG_KEYS_V4 = 0x1B04
 F_ADJUSTABLE_DPI = 0x2201
 F_REPORT_RATE = 0x8060
@@ -81,7 +82,23 @@ def battery(dev: HidppDevice) -> Battery | None:
         mv = struct.unpack(">H", r[:2])[0]
         flags = r[2]
         return Battery(_voltage_to_percent(mv), bool(flags & 0x80), (flags & 0x07) == 3)
+    if dev.has(F_ADC_MEASUREMENT):
+        return adc_battery(dev.call(F_ADC_MEASUREMENT, 0))
     return None
+
+
+def adc_battery(r: bytes) -> Battery | None:
+    """0x1F20 answer or notification: [voltage mV (BE16), flags]. Flag bit 0 = the headset
+    is on and linked, bit 1 = charging. A headset that is off (its dongle still answers)
+    reports no flags: no battery to show then."""
+    mv, flags = struct.unpack(">H", r[:2])[0], r[2]
+    if not flags & 0x01:
+        return None
+    return Battery(_voltage_to_percent(mv), bool(flags & 0x02))
+
+
+def adc_active(r: bytes) -> bool:
+    return bool(r[2] & 0x01)
 
 
 # ---------------------------------------------------------------- onboard profiles
@@ -408,3 +425,73 @@ def spy_only_buttons(mapping: list[int], evdev_names: list[str]) -> list[str]:
         if not 1 <= hid_button <= 16 or name_of(0x110 + hid_button - 1) not in names:
             out.append(f"{SPY_PREFIX}{i}")
     return out
+
+
+# ---------------------------------------------------------------- headsets
+# Same calls Solaar and HeadsetControl make for G533/G535/G633/G733/G933/G935/PRO X
+# Wireless. The newer "Centurion" headsets (PRO X 2 LIGHTSPEED, G522) wrap HID++ in their
+# own frames and aren't covered here.
+F_SIDETONE = 0x8300
+F_EQUALIZER = 0x8310
+
+
+def get_sidetone(dev: HidppDevice) -> int:
+    """How much of the microphone you hear in the headset, 0..100."""
+    return dev.call(F_SIDETONE, 0)[0]
+
+
+def set_sidetone(dev: HidppDevice, level: int) -> None:
+    dev.call(F_SIDETONE, 1, max(0, min(100, int(level))))
+
+
+@dataclass
+class EqInfo:
+    bands: list[int]          # centre frequency of each band, Hz
+    db_min: int
+    db_max: int
+
+    def clamp(self, gains) -> list[int]:
+        g = [int(x) for x in (gains or [])][:len(self.bands)]
+        g += [0] * (len(self.bands) - len(g))
+        return [max(self.db_min, min(self.db_max, x)) for x in g]
+
+
+def eq_info(dev: HidppDevice) -> EqInfo | None:
+    """fn 0: [band count, dB range, ?, dB min, dB max] (0 = -range / +range);
+    fn 1 (first band): [first, freq0 BE16, freq1 BE16, ...], seven bands an answer."""
+    r = dev.call(F_EQUALIZER, 0)
+    count, rng, db_min, db_max = r[0], r[1], r[3], r[4]
+    if not count:
+        return None
+    db_min = struct.unpack("b", bytes([db_min]))[0] or -rng
+    db_max = db_max or rng
+    bands: list[int] = []
+    for first in range(0, count, 7):
+        f = dev.call(F_EQUALIZER, 1, first)
+        for b in range(min(7, count - first)):
+            bands.append(struct.unpack(">H", f[1 + 2 * b:3 + 2 * b])[0])
+    return EqInfo(bands, db_min, db_max)
+
+
+def get_eq(dev: HidppDevice, info: EqInfo) -> list[int]:
+    r = dev.call(F_EQUALIZER, 2, 0x00)
+    return [struct.unpack("b", r[i:i + 1])[0] for i in range(len(info.bands))]
+
+
+def set_eq(dev: HidppDevice, info: EqInfo, gains) -> None:
+    g = info.clamp(gains)
+    dev.call(F_EQUALIZER, 3, bytes([0x02]) + struct.pack(f"{len(g)}b", *g), long=True)
+
+
+def has_auto_off(dev: HidppDevice) -> bool:
+    """Power-off timer on 0x1F20, from version 2 on (version 1 doesn't document it)."""
+    return dev.has(F_ADC_MEASUREMENT) and dev.version(F_ADC_MEASUREMENT) >= 2
+
+
+def get_auto_off(dev: HidppDevice) -> int:
+    """Minutes without sound before the headset switches itself off, 0 = never."""
+    return dev.call(F_ADC_MEASUREMENT, 1)[0]
+
+
+def set_auto_off(dev: HidppDevice, minutes: int) -> None:
+    dev.call(F_ADC_MEASUREMENT, 2, max(0, min(255, int(minutes))))

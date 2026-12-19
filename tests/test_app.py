@@ -338,3 +338,31 @@ def test_keys_tab_stops_after_one_combination(qapp, monkeypatch):
     v.cap._poll_service()
     assert not v.cap.armed and v.cap.keys() == ["KEY_LEFTCTRL", "KEY_K"] and v.cap_assign.isEnabled()
     assert svc.calls.count("record_stop") == 1 and v.cap_rec.text() == "● RECORD"
+
+
+def test_headset_audio_page(qapp, monkeypatch):
+    w, _ = window(monkeypatch, tray=False)
+    uid = "sn-0ab57330"
+    w.open_device(uid)
+    d = w.device
+    assert d.stack.currentWidget() is d.views["audio"]
+    assert d.buttons["audio"].isVisibleTo(d) and d.buttons["light"].isVisibleTo(d)
+    assert not d.buttons["assign"].isVisibleTo(d) and not d.buttons["dpi"].isVisibleTo(d)
+    v = d.views["audio"]
+    s = w.store.settings(uid)
+    assert s["sidetone"] is None and s["eq"] is None and s["auto_off"] is None   # untouched
+    assert not v.side.isEnabled() and len(v.sliders) == 5 and not v.sliders[0][0].isEnabled()
+    v.side_on.setChecked(True); v.side.setValue(35)
+    assert s["sidetone"] == 35
+    v.eq_on.setChecked(True)
+    assert s["eq"] == [0, 0, 0, 0, 0]
+    v.preset.setCurrentIndex(v.preset.findData("Bass boost")); v._preset(0)
+    assert s["eq"] == [6, 4, 1, 0, 0] and v.sliders[0][0].value() == 6
+    v.sliders[4][0].setValue(-20)                          # clamped by the slider range
+    assert s["eq"][4] == -12
+    v.auto_off.setCurrentIndex(v.auto_off.findData(30))
+    assert s["auto_off"] == 30
+    v.side_on.setChecked(False); v.eq_on.setChecked(False)
+    assert s["sidetone"] is None and s["eq"] is None
+    w.open_device("c547:01")                               # a mouse: no audio button
+    assert not d.buttons["audio"].isVisibleTo(d)
