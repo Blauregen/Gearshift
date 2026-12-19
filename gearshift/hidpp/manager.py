@@ -223,9 +223,16 @@ class DeviceManager:
     def _probe_sidetone(g):
         g.sidetone = g.hid.has(F.F_SIDETONE)
 
-    @staticmethod
-    def _probe_eq(g):
-        if g.hid.has(F.F_EQUALIZER):
+    # Headsets that list the equalizer feature and store gains written to it, but don't
+    # apply them to the sound: their EQ runs in G Hub on the PC. Showing sliders that do
+    # nothing would only confuse. G733 (0ab5) tested 2026-12-19: every accepted write was
+    # read back exactly and the sound never changed, not even after a power cycle; 0afe
+    # and 0b1f are later G733 dongles.
+    EQ_NOT_APPLIED = {0x0AB5, 0x0AFE, 0x0B1F}
+
+    @classmethod
+    def _probe_eq(cls, g):
+        if g.hid.has(F.F_EQUALIZER) and g.hidraw.pid not in cls.EQ_NOT_APPLIED:
             g.eq = F.eq_info(g.hid)
 
     @staticmethod

@@ -35,7 +35,8 @@ app with a G Hub-style interface.
 - **Headsets:** sidetone, equalizer (with presets) and auto power-off, per profile, plus
   lighting and battery. Each starts at *Headset default*, which leaves the headset's own
   value alone. Works with headsets that speak HID++ 2.0 on their own USB dongle or cable,
-  such as the G533, G535, G633, G635, G733, G933, G935 and PRO X Wireless.
+  such as the G533, G535, G633, G635, G733, G933, G935 and PRO X Wireless. The G733 has no
+  equalizer here: it stores EQ settings but doesn't apply them (its EQ runs in G Hub on the PC).
 - Works on **Wayland and X11**: buttons are remapped below the compositor (evdev/uinput).
 - **Tray icon:** closing the window keeps Gearshift in the tray, where you can open or quit
   it (turn this off in the gear menu). `gearshift --hidden` starts straight into the tray.

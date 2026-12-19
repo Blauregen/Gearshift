@@ -14,7 +14,7 @@ DONGLE = "/sys/devices/pci0000:00/usb1/1-3/1-3:1.3/0003:046D:0AB5.0007"
 
 
 def scan(monkeypatch, fake):
-    info = HidrawInfo("/dev/hidraw7", 0x46d, 0x0ab5, "G733 Gaming Headset", 3, "usb", True,
+    info = HidrawInfo("/dev/hidraw7", 0x46d, 0x0a87, "G935 Gaming Headset", 3, "usb", True,
                       DONGLE, "", long_only=True)
     monkeypatch.setattr(M, "enumerate_hidraw", lambda: [info])
     monkeypatch.setattr(M, "HidrawTransport", lambda path: fake)
@@ -166,7 +166,17 @@ def test_g733_trace(monkeypatch):
     assert [(z.location, sorted(F.EFFECT_NAMES[e] for e in z.effects)) for z in g.zones] == [
         ("logo", ["breathing", "cycle", "fixed", "off"]), ("primary", ["breathing", "cycle", "fixed", "off"])]
     assert g.gkeys == 2 and g.sidetone and g.auto_off
-    assert g.eq.bands == G733_BANDS and (g.eq.db_min, g.eq.db_max) == (-12, 12)
+    # it lists a 10-band equalizer, but the sound never changes: not offered
+    assert g.eq is None and g.caps_dict()["audio"]["eq"] is None
+    assert not any(p[2] == 6 for p in mgr.transports["/dev/hidraw0"].sent)
+
+
+def test_g733_equalizer_reads_as_recorded():
+    """The trace's equalizer answers still parse (32 Hz..16 kHz, +-12 dB)."""
+    dev = HidppDevice(Replay(G733_TRACE))
+    dev.list_features()
+    eq = F.eq_info(dev)
+    assert eq.bands == G733_BANDS and (eq.db_min, eq.db_max) == (-12, 12)
 
 
 def test_half_answered_probe_is_finished_later(monkeypatch, tmp_path):
@@ -176,7 +186,7 @@ def test_half_answered_probe_is_finished_later(monkeypatch, tmp_path):
     fake.mute = lambda pkt: pkt[2] in (4, 5, 6) or pkt[4:6] == b"\x1f\x20"
     mgr = scan_replay(monkeypatch, fake)
     [g] = mgr.devices.values()
-    assert g.incomplete and g.sidetone and not g.zones and not g.eq and not g.auto_off
+    assert g.incomplete and g.sidetone and not g.zones and not g.auto_off
     dm = daemon(monkeypatch, tmp_path, mgr)
     dm._hidraw_snapshot = ("x",)
     monkeypatch.setattr("os.listdir", lambda p: ["x"])
@@ -184,8 +194,8 @@ def test_half_answered_probe_is_finished_later(monkeypatch, tmp_path):
     assert not g.zones
     fake.mute = lambda pkt: False              # the headset is up now
     dm.rescan(force=True)                      # the 30 s scan finishes the probe
-    assert not g.incomplete and len(g.zones) == 2 and g.eq and g.auto_off and g.gkeys == 2
-    assert dm.status()["devices"][0]["audio"]["eq"]["bands"] == G733_BANDS
+    assert not g.incomplete and len(g.zones) == 2 and g.auto_off and g.gkeys == 2
+    assert dm.status()["devices"][0]["audio"]["auto_off"]
 
 
 def test_headset_gkeys_are_only_taken_while_assigned(monkeypatch, tmp_path):
