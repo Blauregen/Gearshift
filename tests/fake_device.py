@@ -112,6 +112,12 @@ class FakeMouse:
             out[0] = 5
         elif fid == 0x8010 and fn == 2:
             self.gkey_sw = p[0]
+        elif fid == 0x8020 and fn == 0:
+            out[0] = 3
+        elif fid == 0x8020 and fn == 1:
+            self.mkey_leds = p[0]
+        elif fid == 0x8030 and fn == 0:
+            self.mr_led = p[0]
         elif fid == 0x1B04 and fn == 0:
             out[0] = 0
         elif fid == 0x8110 and fn == 0:
@@ -160,7 +166,10 @@ class FakeG502(FakeMouse):
 class FakeKeyboard(FakeMouse):
     def __init__(self, index=1):
         super().__init__(index=index, name="G915 WIRELESS RGB MECHANICAL GAMING KEYBOARD")
-        self.features = [0x0000, 0x0001, 0x0003, 0x0005, 0x1004, 0x8010, 0x8071, 0x8081, 0x8100]
+        self.features = [0x0000, 0x0001, 0x0003, 0x0005, 0x1004, 0x8010, 0x8071, 0x8081, 0x8100,
+                         0x8020, 0x8030]
+        self.mkey_leds = None
+        self.mr_led = None
         self.kind = 0   # keyboard
         self.serial = b"\x12\x34\xab\xcd"
 

@@ -18,7 +18,7 @@ import threading
 import time
 
 from . import appwatch
-from .config import Config
+from .config import Config, bank_key
 from .hidpp import features as F
 from .hidpp.device import FeatureMissing, HidppError
 from .hidpp.manager import DeviceManager, GDevice
@@ -59,6 +59,8 @@ class Daemon:
         self.dpi_shift_on: dict[str, bool] = {}
         self.battery: dict[str, dict] = {}
         self.gkey_state: dict[str, int] = {}
+        self.mbank: dict[str, int] = {}                    # active M-key bank per keyboard (1 = M1)
+        self.gkey_held: dict[tuple[str, int], str] = {}    # G-key bit -> name it was pressed under
         self.hooked_transports: set[int] = set()
         self.remapper = None
         if remap:
@@ -131,6 +133,9 @@ class Daemon:
         # F1..Fn like G Hub does); without it the keyboard keeps its own behaviour.
         if g.gkeys:
             attempt("g-keys", lambda: F.gkeys_software_control(g.hid, self.remapper is not None))
+            if g.mkeys and self.remapper is not None:
+                # the firmware no longer lights the bank LEDs once we own the G-keys
+                attempt("m-key leds", lambda: F.set_mkey_leds(g.hid, 1 << (self.mbank.get(g.uid, 1) - 1)))
         for name in list(assigns) + list(shifted):
             if name.startswith("CID_"):
                 attempt("divert", lambda n=name: F.divert_key(g.hid, int(n[4:], 16), True))
@@ -248,13 +253,31 @@ class Daemon:
                 old = self.gkey_state.get(g.uid, 0)
                 for bit in range(32):
                     if (mask ^ old) & (1 << bit):
-                        name, down = f"G{bit + 1}", 1 if mask & (1 << bit) else 0
+                        down = 1 if mask & (1 << bit) else 0
                         if down:
-                            self._on_press(g.uid, name)
+                            name = bank_key(self.mbank.get(g.uid, 1), f"G{bit + 1}")
+                            self.gkey_held[(g.uid, bit)] = name
+                            self._on_press(g.uid, f"G{bit + 1}")
+                        else:   # release under the name it was pressed with, even if M changed
+                            name = self.gkey_held.pop((g.uid, bit), f"G{bit + 1}")
                         if not self.remapper.dispatch(g.uid, name, down) and bit < 12:
                             from .evdev_lite import ecodes as ec
                             self.remapper.out.key(ec.KEY_F1 + bit if bit < 10 else ec.KEY_F11 + bit - 10, down)
                 self.gkey_state[g.uid] = mask
+            elif fid == F.F_MKEYS and pkt[3] >> 4 == 0:
+                mask = F.key_bitmap(pkt[4:6])
+                old = self.gkey_state.get(g.uid + ":m", 0)
+                self.gkey_state[g.uid + ":m"] = mask
+                new = mask & ~old
+                if new:
+                    self.set_bank(g, (new & -new).bit_length())
+            elif fid == F.F_MR_KEY and pkt[3] >> 4 == 0:
+                down = 1 if F.key_bitmap(pkt[4:6]) else 0
+                if down != self.gkey_state.get(g.uid + ":mr", 0):
+                    self.gkey_state[g.uid + ":mr"] = down
+                    if down:
+                        self._on_press(g.uid, "MR")
+                    self.remapper.dispatch(g.uid, "MR", down)
             elif fid == F.F_MOUSE_BUTTON_SPY and pkt[3] >> 4 == 0:
                 if g.uid in self.hw_spy:
                     self._on_spy(g, F.spy_pressed(pkt[4:6]))
@@ -266,6 +289,17 @@ class Daemon:
                 for cid in prev - now:
                     self.remapper.dispatch(g.uid, f"CID_{cid:04X}", 0)
                 self.gkey_state[g.uid + ":cid"] = now
+
+    def set_bank(self, g: GDevice, bank: int) -> None:
+        """M1..Mn pressed: switch the set of G-key assignments and light its LED."""
+        if not 1 <= bank <= max(g.mkeys, 1):
+            return
+        self.mbank[g.uid] = bank
+        log.info("%s: M%d", g.name, bank)
+        try:
+            F.set_mkey_leds(g.hid, 1 << (bank - 1))
+        except HW_ERRORS as ex:
+            log.warning("%s: m-key leds failed: %s", g.name, ex)
 
     # ------------------------------------------------------------ hotplug
     def _on_link(self, path: str, slot: int, connected: bool) -> None:
@@ -337,6 +371,8 @@ class Daemon:
                 if g.uid in self.host_mode:
                     F.set_onboard_mode(g.hid, F.ONBOARD_MODE)
                 if g.gkeys:
+                    if g.mkeys:
+                        F.set_mkey_leds(g.hid, 0x01)    # M1 lit, the bank the firmware uses
                     F.gkeys_software_control(g.hid, False)
             except HW_ERRORS:
                 pass
@@ -502,6 +538,8 @@ class Daemon:
             d["battery"] = self.battery.get(g.uid)
             d["dpi_index"] = self.dpi_index.get(g.uid, 0)
             d["seen_buttons"] = self.seen_buttons.get(g.uid, [])
+            if g.mkeys:
+                d["mbank"] = self.mbank.get(g.uid, 1)
             devs.append(d)
         return {"profile": self.profile, "locked": self.cfg.data.get("locked_profile"),
                 "app_detection": self.watcher.backend.name if self.watcher and self.watcher.backend else None,

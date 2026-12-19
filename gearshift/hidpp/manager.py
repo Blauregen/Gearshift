@@ -40,6 +40,8 @@ class GDevice:
     report_rates: list[int] = field(default_factory=list)
     zones: list[F.LightZone] = field(default_factory=list)
     gkeys: int = 0
+    mkeys: int = 0                                         # M1..Mn bank keys (0x8020)
+    mr_key: bool = False                                   # MR key (0x8030)
     button_names: list[str] = field(default_factory=list)
     legacy_uids: list[str] = field(default_factory=list)   # ids older versions used
     perkey: list[int] = field(default_factory=list)        # per-key lighting key ids
@@ -66,6 +68,8 @@ class GDevice:
                        "effects": [F.EFFECT_NAMES.get(e, hex(e)) for e in z.effects]}
                       for z in self.zones],
             "gkeys": self.gkeys,
+            "mkeys": self.mkeys,
+            "mr_key": self.mr_key,
             "perkey_keys": len(self.perkey),
             "button_names": self.button_names,
             "spy_buttons": self.spy_only,
@@ -174,6 +178,9 @@ class DeviceManager:
     @staticmethod
     def _probe_gkeys(g):
         g.gkeys = F.gkey_count(g.hid)
+        if g.gkeys:
+            g.mkeys = F.mkey_count(g.hid)
+            g.mr_key = g.hid.has(F.F_MR_KEY)
 
     @staticmethod
     def _probe_perkey(g):

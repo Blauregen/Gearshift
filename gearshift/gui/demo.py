@@ -18,7 +18,8 @@ KEYBOARD = {
     "uid": "c33e:ff", "name": "G915 TKL", "kind": "keyboard", "wireless": False, "features": [], "dpi": None,
     "report_rates": [], "zones": [{"index": 0, "location": "primary", "effects": ["off", "fixed", "breathing"]},
                                   {"index": 1, "location": "logo", "effects": ["off", "fixed", "breathing"]}],
-    "battery": {"percent": 41, "charging": True, "full": False}, "dpi_index": 0, "gkeys": 5, "button_names": [],
+    "battery": {"percent": 41, "charging": True, "full": False}, "dpi_index": 0, "gkeys": 5, "mkeys": 3, "mr_key": True,
+    "mbank": 1, "button_names": [],
 }
 HEADSET = {
     "uid": "0af7:ff", "name": "PRO X 2", "kind": "headset", "wireless": True, "features": [], "dpi": None,
