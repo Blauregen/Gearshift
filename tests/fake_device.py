@@ -292,3 +292,38 @@ class FakeHeadset(FakeMouse):
         idx = self.features.index(0x1F20)
         flags = (0x01 | (0x02 if self.charging else 0)) if self.on else 0
         return bytes([0x11, 0xFF, idx, 0x00]) + self.mv.to_bytes(2, "big") + bytes([flags]) + bytes(13)
+
+
+class Replay:
+    """Answers requests from a recorded GEARSHIFT_TRACE log (">>" request, "<<" answer).
+    An unrecorded request times out, like a device that doesn't answer it."""
+
+    def __init__(self, path):
+        self.answers, self.sent, self._listeners, self.closed = {}, [], [], False
+        self.long_only = True
+        self.mute = lambda pkt: False  # requests that get no answer (a headset still switching on)
+        req = None
+        with open(path) as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3 or parts[0] not in (">>", "<<"):
+                    continue
+                data = bytes.fromhex("".join(parts[2:]))
+                if parts[0] == ">>":
+                    req = data
+                elif req is not None:
+                    self.answers[req] = data
+                    req = None
+
+    def add_listener(self, fn):
+        self._listeners.append(fn)
+
+    def write(self, data):
+        pass
+
+    def request(self, data, match, timeout=1.0):
+        self.sent.append(bytes(data))
+        resp = None if self.mute(data) else self.answers.get(bytes(data))
+        if resp is None and not self.mute(data) and data[2] == 0 and data[3] >> 4 == 0:
+            resp = bytes(data[:4]) + bytes(16)       # root: a feature the trace never asked for
+        return resp if resp is not None and match(resp) else None
