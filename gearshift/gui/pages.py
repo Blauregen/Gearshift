@@ -496,10 +496,14 @@ class AssignView(QWidget):
         self.cmd_list.itemClicked.connect(lambda it: self.assign(it.data(Qt.UserRole)))
         self.pages.addWidget(self.cmd_list)
         # keys
-        cap = KeyCapture(); cap.captured.connect(lambda keys: self.assign({"type": "key", "keys": keys}))
-        self.pages.addWidget(vbox(label("Record a keystroke or key combination. Keys are stored by "
-                                        "physical position, so your German layout works.", "muted"),
-                                  cap, "stretch"))
+        # recorded keys wait for ASSIGN, so a wrong press never changes the button
+        self.cap = KeyCapture(); self.cap.captured.connect(self._key_captured)
+        self.cap_assign = QPushButton("ASSIGN"); self.cap_assign.setObjectName("primary")
+        self.cap_assign.setEnabled(False); self.cap_assign.clicked.connect(self._assign_captured)
+        cap_clear = QPushButton("CLEAR"); cap_clear.clicked.connect(self._clear_captured)
+        self.pages.addWidget(vbox(label("Record a keystroke or key combination, then press ASSIGN. Keys are "
+                                        "stored by physical position, so your German layout works.", "muted"),
+                                  self.cap, hbox(cap_clear, "stretch", self.cap_assign), "stretch"))
         self.pages.widget(1).findChild(QLabel).setWordWrap(True)
         # actions (run a command / app)
         self.cmd_edit = QLineEdit(); self.cmd_edit.setPlaceholderText("e.g. obs, spotify, hyprctl dispatch ...")
@@ -511,6 +515,7 @@ class AssignView(QWidget):
         # macros
         self.macro_list = QListWidget()
         self.macro_list.itemClicked.connect(lambda it: self.assign({"type": "macro", "macro": it.text()}))
+        self.macro_list.itemDoubleClicked.connect(lambda it: self.edit_macro())
         new = QPushButton("+  CREATE NEW MACRO"); new.clicked.connect(self.new_macro)
         edit = QPushButton("EDIT"); edit.clicked.connect(self.edit_macro)
         self.pages.addWidget(vbox(new, self.macro_list, edit))
@@ -641,10 +646,28 @@ class AssignView(QWidget):
                            if a and a.get("type", "default") != "default"}
         self.art.update()
 
+    def _key_captured(self, keys):
+        self.cap_assign.setEnabled(bool(keys))
+
+    def _assign_captured(self):
+        keys = self.cap.keys()
+        if keys:
+            self.assign({"type": "key", "keys": keys})
+        self._clear_captured()
+
+    def _clear_captured(self):
+        self.cap.reset()
+        self.cap_assign.setEnabled(False)
+
     def _refresh_macros(self):
+        # keep the selection: refreshing after every edit used to drop it, so EDIT did nothing
+        cur = self.macro_list.currentItem()
+        keep = cur.text() if cur else None
         self.macro_list.clear()
         for name in self.store.config.get("macros", {}):
             self.macro_list.addItem(name)
+            if name == keep:
+                self.macro_list.setCurrentRow(self.macro_list.count() - 1)
 
     def select(self, name):
         self.button = name
@@ -680,20 +703,44 @@ class AssignView(QWidget):
             self.store.config.setdefault("macros", {})[dlg.name] = dlg.macro
             self.store.commit()
             self.assign({"type": "macro", "macro": dlg.name})
+            self._select_macro(dlg.name)
 
     def edit_macro(self):
+        macros = self.store.config.get("macros", {})
         it = self.macro_list.currentItem()
-        if not it:
+        old = it.text() if it else None
+        if old not in macros and self.uid and self.button:     # else: the selected button's macro
+            a = self._table().get(self.button) or {}
+            old = a.get("macro") if a.get("type") == "macro" else None
+        if old not in macros:
+            QMessageBox.information(self, "Edit macro", "Pick a macro in the list first.")
             return
-        old = it.text()
-        dlg = MacroEditor(self, old, copy.deepcopy(self.store.config["macros"][old]))
+        dlg = MacroEditor(self, old, copy.deepcopy(macros[old]))
         if dlg.exec():
-            macros = self.store.config["macros"]
             if dlg.deleted:
                 macros.pop(old, None)
             elif dlg.name:
                 macros.pop(old, None); macros[dlg.name] = dlg.macro
+                if dlg.name != old:
+                    self._rename_macro(old, dlg.name)
             self.store.commit()
+            self._select_macro(None if dlg.deleted else dlg.name)
+
+    def _rename_macro(self, old, new):
+        """Buttons that ran the macro keep running it under its new name, in every profile."""
+        for prof in self.store.config.get("profiles", {}).values():
+            for dev in prof.get("devices", {}).values():
+                for layer in ("assignments", "assignments_shift"):
+                    for a in (dev.get(layer) or {}).values():
+                        if a.get("type") == "macro" and a.get("macro") == old:
+                            a["macro"] = new
+        self._refresh_rows()
+
+    def _select_macro(self, name):
+        for i in range(self.macro_list.count()):
+            if self.macro_list.item(i).text() == name:
+                self.macro_list.setCurrentRow(i)
+                return
 
 
 class MacroEditor(QDialog):

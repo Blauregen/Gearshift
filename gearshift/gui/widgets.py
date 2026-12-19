@@ -335,3 +335,11 @@ class KeyCapture(QLineEdit):
             self._held.remove(n)
         if not self._held and self._combo:
             self.captured.emit(list(self._combo))
+
+    def keys(self) -> list[str]:
+        """The last recorded combination (evdev names)."""
+        return list(self._combo)
+
+    def reset(self):
+        self._held, self._combo = [], []
+        self.clear()

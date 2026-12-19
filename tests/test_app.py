@@ -79,3 +79,50 @@ def test_reset_device_button(qapp, monkeypatch):
     w.device.reset_device()
     assert "c547:01" not in client.config["profiles"]["Counter-Strike 2"]["devices"]
     assert w.store.device("c547:01")["seen_buttons"] == []
+
+
+def assign_view(monkeypatch):
+    w, _ = window(monkeypatch, tray=False)
+    w.open_device("c547:01")
+    v = w.device.views["assign"]
+    v.select("BTN_SIDE")
+    return w, v
+
+
+def test_recorded_keys_wait_for_assign_then_clear(qapp, monkeypatch):
+    w, v = assign_view(monkeypatch)
+    before = v._table().get("BTN_SIDE")
+    v.cap._combo = ["KEY_LEFTCTRL", "KEY_K"]; v.cap.setText("Ctrl + K")
+    v.cap.captured.emit(["KEY_LEFTCTRL", "KEY_K"])
+    assert v._table().get("BTN_SIDE") == before and v.cap_assign.isEnabled()   # not yet
+    v.cap_assign.click()
+    assert v._table()["BTN_SIDE"] == {"type": "key", "keys": ["KEY_LEFTCTRL", "KEY_K"]}
+    assert v.cap.text() == "" and v.cap.keys() == [] and not v.cap_assign.isEnabled()
+
+
+def test_macro_can_be_edited_after_creating(qapp, monkeypatch):
+    from gearshift.gui import pages as P
+    w, v = assign_view(monkeypatch)
+
+    class FakeEditor:
+        result = {"name": "Spam", "macro": {"mode": "once", "steps": [{"tap": "KEY_R"}]}, "deleted": False}
+
+        def __init__(self, parent, name, macro):
+            self.opened_with = (name, macro)
+            FakeEditor.last = self
+            self.name, self.macro, self.deleted = (FakeEditor.result[k] for k in ("name", "macro", "deleted"))
+
+        def exec(self):
+            return True
+    monkeypatch.setattr(P, "MacroEditor", FakeEditor)
+    v.new_macro()
+    assert v._table()["BTN_SIDE"] == {"type": "macro", "macro": "Spam"}
+    FakeEditor.result = {"name": "Spam 2", "macro": {"mode": "toggle", "steps": []}, "deleted": False}
+    v.edit_macro()                                   # used to do nothing: the list lost its selection
+    assert FakeEditor.last.opened_with[0] == "Spam"
+    macros = w.store.config["macros"]
+    assert "Spam" not in macros and macros["Spam 2"]["mode"] == "toggle"
+    assert v._table()["BTN_SIDE"] == {"type": "macro", "macro": "Spam 2"}   # follows the rename
+    v.macro_list.clearSelection(); v.macro_list.setCurrentRow(-1)
+    v.edit_macro()                                   # falls back to the selected button's macro
+    assert FakeEditor.last.opened_with[0] == "Spam 2"
