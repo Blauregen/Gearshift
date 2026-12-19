@@ -2,7 +2,7 @@
 # For packagers. Users: install with ./install.sh (same on every distro, see README).
 # Build & install from this folder:  makepkg -si   (update: git pull && makepkg -sif, the -f matters)
 pkgname=gearshift
-pkgver=0.8.0
+pkgver=0.8.1
 pkgrel=1
 pkgdesc="Logitech G device control for Linux: DPI, lighting, buttons, macros, per-app profiles"
 arch=('any')
