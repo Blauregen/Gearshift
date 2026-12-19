@@ -338,6 +338,14 @@ class KeyCapture(QLineEdit):
         self.service_recording = bool(r.get("ok"))
         if self.service_recording:
             self._poll.start()
+            self.setToolTip("")
+        else:
+            if "error" in r:            # a service from before 0.7.0 doesn't know record_start
+                why = "the service is older than this window, restart it: systemctl --user restart gearshiftd"
+            else:
+                why = r.get("reason") or "the service isn't running"
+            self.setToolTip("Shortcuts you press here also reach the desktop: " + why)
+            self.setPlaceholderText("⚠ Shortcuts also reach the desktop: " + why)
         return self.service_recording
 
     def stop_service(self) -> None:

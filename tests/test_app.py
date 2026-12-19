@@ -222,3 +222,11 @@ def test_mkey_bank_tabs(qapp, monkeypatch):
     assert "Mute" in row.text()
     w.open_device("c547:01")                                  # a mouse: no bank tabs
     assert not any(b.isVisibleTo(v) for b in v.bank_btns)
+
+
+def test_key_capture_says_why_shortcuts_still_fire(qapp):
+    from gearshift.gui.widgets import KeyCapture
+    cap = KeyCapture(); cap.use_service(lambda cmd, **a: {"ok": False, "reason": "no Logitech keyboard is connected"})
+    assert not cap.start_service() and "no Logitech keyboard" in cap.placeholderText()
+    old = KeyCapture(); old.use_service(lambda cmd, **a: {"error": "unknown command record_start"})
+    assert not old.start_service() and "restart" in old.placeholderText()

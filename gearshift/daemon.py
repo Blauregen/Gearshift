@@ -427,14 +427,27 @@ class Daemon:
                 self._update_hw_spy(g)
         return self.last_press
 
-    def record_start(self) -> bool:
-        """Record from every keyboard Gearshift can grab (its own devices)."""
+    def record_start(self) -> dict:
+        """Record from every keyboard Gearshift can grab (its own devices).
+        Says why not when it can't, so the GUI can tell the user."""
         if not self.remapper:
-            return False
-        kbds = {g.uid: g.evdev_paths for g in list(self.mgr.devices.values())
-                if g.kind in ("keyboard", "numpad") and g.evdev_paths}
+            return {"ok": False, "reason": "button remapping is off (--no-remap)"}
+        devs = list(self.mgr.devices.values())
+        kbds = {g.uid: g.evdev_paths for g in devs if g.kind in ("keyboard", "numpad") and g.evdev_paths}
+        if not kbds:
+            boards = [g.name for g in devs if g.kind in ("keyboard", "numpad")]
+            reason = (f"no input device found for {', '.join(boards)}" if boards
+                      else "no Logitech keyboard is connected")
+            log.info("key recording: %s", reason)
+            return {"ok": False, "reason": reason}
         self.record_until = time.time() + 3.0
-        return self.remapper.record_start(kbds) if kbds else False
+        ok = self.remapper.record_start(kbds)
+        if not ok:
+            reason = "; ".join(self.remapper.record_errors) or "the keyboard couldn't be grabbed"
+            log.warning("key recording: %s", reason)
+            return {"ok": False, "reason": reason}
+        log.info("key recording from %s", ", ".join(p for ps in kbds.values() for p in ps))
+        return {"ok": True}
 
     def _expire_spy(self) -> None:
         if self.remapper and self.remapper.recording is not None and time.time() > self.record_until:
@@ -589,7 +602,7 @@ class Daemon:
             self.reset_device(a["uid"], a.get("profile") or self.profile)
             return {"ok": True}
         if cmd == "record_start":
-            return {"ok": self.record_start()}
+            return self.record_start()
         if cmd == "record_poll":
             self.record_until = time.time() + 3.0
             events = self.remapper.record_take() if self.remapper else []
