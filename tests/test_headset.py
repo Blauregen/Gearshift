@@ -28,6 +28,8 @@ def daemon(monkeypatch, tmp_path, mgr):
     monkeypatch.setattr(C.Config.__init__, "__defaults__", (str(tmp_path / "c.json"),))
     dm = Daemon(remap=False)
     dm.mgr = mgr
+    from gearshift.softeq import SoftEq
+    dm.softeq = SoftEq(which=lambda t: None)      # never the machine's real PipeWire
     return dm
 
 
@@ -216,3 +218,20 @@ def test_headset_gkeys_are_only_taken_while_assigned(monkeypatch, tmp_path):
     assert calls[-1] is True
     kb = M.GDevice("kb", "G915", "keyboard", None, None, True, gkeys=5)
     assert dm._own_gkeys(kb, {}, {})            # keyboards: always, unassigned send F1..F5
+
+
+def test_g733_gets_the_software_equalizer(monkeypatch, tmp_path):
+    from tests.test_softeq import softeq, HEADSET
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    mgr = scan_replay(monkeypatch, Replay(G733_TRACE))
+    [g] = mgr.devices.values()
+    dm = daemon(monkeypatch, tmp_path, mgr)
+    pw, dm.softeq = softeq()
+    eq = dm.status()["devices"][0]["audio"]["eq"]
+    assert eq["software"] and eq["bands"] == G733_BANDS and (eq["min"], eq["max"]) == (-12, 12)
+    dm.cfg.data["profiles"]["Desktop"]["devices"][g.uid] = {"eq": [6, 6, 6, 4, 1, 0, 0, 0, 0, 0]}
+    dm.apply_profile("Desktop")
+    assert len(pw.procs) == 1 and pw.default.startswith("gearshift_eq_")
+    assert '"Gain" = 6.0' in pw.configs[0] and HEADSET in pw.configs[0]
+    dm.restore_devices()                                    # service stops
+    assert pw.procs[0].terminated and pw.default == HEADSET

@@ -1049,6 +1049,8 @@ class AudioView(QWidget):
         self.preset.activated.connect(self._preset)
         el.addWidget(label("EQUALIZER", "h2"))
         el.addWidget(hbox(self.eq_on, self.preset, "stretch"))
+        self.soft_note = label("", "muted"); self.soft_note.setWordWrap(True); self.soft_note.setMaximumWidth(620)
+        el.addWidget(self.soft_note)
         self.bands_row = QHBoxLayout(); self.bands_row.setSpacing(18)
         bw = QWidget(); bw.setLayout(self.bands_row)
         el.addWidget(hbox(bw, "stretch"))
@@ -1082,6 +1084,12 @@ class AudioView(QWidget):
         self.side_val.setText(f"{self.side.value()}%")
         self.eq_info = audio.get("eq")
         self.eq_box.setVisible(bool(self.eq_info))
+        soft = bool(self.eq_info and self.eq_info.get("software"))
+        self.soft_note.setVisible(soft)
+        self.soft_note.setText(
+            f"This headset's own equalizer doesn't change the sound, so this one runs on the PC "
+            f"(PipeWire). Sound played to the output \u201c{dev.get('name', 'headset')} (Gearshift EQ)\u201d "
+            "goes through it; if the headset is your default output, Gearshift switches to it for you.")
         self._build_bands()
         self.eq_on.setChecked(s.get("eq") is not None)
         self._show_gains(s.get("eq"))

@@ -351,15 +351,16 @@ def test_headset_audio_page(qapp, monkeypatch):
     v = d.views["audio"]
     s = w.store.settings(uid)
     assert s["sidetone"] is None and s["eq"] is None and s["auto_off"] is None   # untouched
-    assert not v.side.isEnabled() and len(v.sliders) == 5 and not v.sliders[0][0].isEnabled()
+    assert not v.side.isEnabled() and len(v.sliders) == 10 and not v.sliders[0][0].isEnabled()
+    assert v.soft_note.isVisibleTo(v) and "Gearshift EQ" in v.soft_note.text()
     v.side_on.setChecked(True); v.side.setValue(35)
     assert s["sidetone"] == 35
     v.eq_on.setChecked(True)
-    assert s["eq"] == [0, 0, 0, 0, 0]
+    assert s["eq"] == [0] * 10
     v.preset.setCurrentIndex(v.preset.findData("Bass boost")); v._preset(0)
-    assert s["eq"] == [6, 4, 1, 0, 0] and v.sliders[0][0].value() == 6
-    v.sliders[4][0].setValue(-20)                          # clamped by the slider range
-    assert s["eq"][4] == -12
+    assert s["eq"] == [6, 6, 6, 4, 1, 0, 0, 0, 0, 0] and v.sliders[0][0].value() == 6
+    v.sliders[9][0].setValue(-20)                          # clamped by the slider range
+    assert s["eq"][9] == -12
     v.auto_off.setCurrentIndex(v.auto_off.findData(30))
     assert s["auto_off"] == 30
     v.side_on.setChecked(False); v.eq_on.setChecked(False)
