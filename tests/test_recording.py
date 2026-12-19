@@ -85,4 +85,16 @@ def test_daemon_record_ipc_and_expiry(monkeypatch):
 
 def test_daemon_without_keyboards_says_no(monkeypatch):
     dm, kb, rx = TK.setup(monkeypatch)
-    assert dm.handle({"cmd": "record_start"}) == {"ok": False}
+    assert dm.handle({"cmd": "record_start"}) == {"ok": False, "reason": "no Logitech keyboard is connected"}
+
+
+def test_daemon_says_why_a_grab_failed(monkeypatch):
+    def denied(uid, paths, remapper):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(R, "DeviceHook", denied)
+    dm, kb, rx = TK.setup(monkeypatch)
+    monkeypatch.setattr(M, "evdev_nodes_for", lambda p: ["/dev/input/event5"])
+    rx.awake[1] = True
+    dm.rescan(force=True)
+    r = dm.handle({"cmd": "record_start"})
+    assert not r["ok"] and "/dev/input/event5" in r["reason"] and "Permission denied" in r["reason"]

@@ -231,6 +231,7 @@ class Remapper:
         self.hooks: dict[str, DeviceHook] = {}
         self.recording: list | None = None              # key events captured for the GUI
         self._rec_hooks: set[str] = set()               # hooks that exist only for recording
+        self.record_errors: list[str] = []
         self.maps: dict[str, tuple[dict, dict]] = {}
         self.shift: dict[str, bool] = {}
         self.active: dict[tuple[str, str], dict] = {}   # (uid, button) -> action used at press
@@ -264,6 +265,7 @@ class Remapper:
         so a recorded shortcut (Alt+F4, Super ...) doesn't also act on the desktop."""
         with self._lock:
             self.recording = []
+            self.record_errors = []
             for uid, paths in devices.items():
                 if uid not in self.hooks and paths:
                     try:
@@ -271,6 +273,7 @@ class Remapper:
                         self._rec_hooks.add(uid)
                     except OSError as ex:
                         log.warning("cannot record from %s: %s", uid, ex)
+                        self.record_errors.append(f"can't grab {' '.join(paths)}: {ex}")
                         continue
                 if uid in self.hooks:
                     self.hooks[uid].record_target = True
