@@ -35,6 +35,11 @@ class UpdateWatch:
         self.started = code_stamp(root)
         self._seen = None
 
+    def changed(self) -> bool:
+        """The code on disk differs from what this process started with."""
+        now = code_stamp(self.root)
+        return bool(now) and now != self.started
+
     def check(self) -> bool:
         now = code_stamp(self.root)
         if not now or now == self.started:
@@ -45,8 +50,8 @@ class UpdateWatch:
         return settled
 
 
-def restart_self(extra_args: list[str] | None = None) -> None:
-    """Replace this process with a fresh start of the same command."""
+def restart_self(extra_args: list[str] | None = None, drop: list[str] | None = None) -> None:
+    """Replace this process with a fresh start of the same command (minus `drop`)."""
     # orig_argv keeps "-m gearshift.daemon" and interpreter flags; argv would lose them
-    args = list(getattr(sys, "orig_argv", [sys.executable] + sys.argv)[1:])
+    args = [a for a in getattr(sys, "orig_argv", [sys.executable] + sys.argv)[1:] if a not in (drop or [])]
     os.execv(sys.executable, [sys.executable] + args + list(extra_args or []))

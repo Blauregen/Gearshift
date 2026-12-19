@@ -190,7 +190,7 @@ def test_update_banner_and_quiet_restart_from_tray(qapp, monkeypatch):
     from gearshift import updates as U
     w, _ = window(monkeypatch, tray=True)
     execs = []
-    monkeypatch.setattr(U, "restart_self", lambda extra=None: execs.append(extra))
+    monkeypatch.setattr(U, "restart_self", lambda extra=None, drop=None: execs.append(extra or []))
     w.show()
     w.updates.check = lambda: True
     w._check_update()
@@ -253,3 +253,19 @@ def test_macro_recorder_wraps_keys_in_switched_on_modifiers(qapp):
     bar.buttons["KEY_LEFTMETA"].click()
     rec._down("KEY_L", None); rec._up("KEY_L", None)
     assert steps == [{"down": "KEY_LEFTMETA"}, {"down": "KEY_L"}, {"up": "KEY_L"}, {"up": "KEY_LEFTMETA"}]
+
+
+def test_reopening_after_update_starts_the_new_version(qapp, monkeypatch):
+    """makepkg -si, then click the launcher or the tray icon: no old window comes back."""
+    from gearshift import updates as U
+    w, _ = window(monkeypatch, tray=True)
+    calls = []
+    monkeypatch.setattr(U, "restart_self", lambda extra=None, drop=None: calls.append((extra, drop)))
+    w.hide()
+    w.updates.changed = lambda: False
+    w.bring_up()
+    assert w.isVisible() and calls == []                 # nothing new: just show it
+    w.hide()
+    w.updates.changed = lambda: True
+    w.bring_up()
+    assert not w.isVisible() and calls == [(None, ["--hidden"])]   # restarts, shown this time
