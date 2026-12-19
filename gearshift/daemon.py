@@ -85,6 +85,8 @@ class Daemon:
             self.updates = UpdateWatch()
         except Exception:
             self.updates = None
+        from .softeq import SoftEq
+        self.softeq = SoftEq()
 
     # ------------------------------------------------------------ applying
     def apply_profile(self, profile: str | None = None, only: GDevice | None = None) -> None:
@@ -265,10 +267,23 @@ class Daemon:
             ops["auto_off"] = (lambda: F.get_auto_off(g.hid), lambda v: F.set_auto_off(g.hid, v))
         return ops
 
+    def _soft_eq_target(self, g: GDevice) -> str | None:
+        """The headset's PipeWire output, when its EQ has to run on the PC (no working
+        equalizer in the headset itself)."""
+        if g.kind != "headset" or g.eq or not self.softeq.available:
+            return None
+        return self.softeq.sink_for(g.hidraw.vid, g.hidraw.pid)
+
     def _apply_audio(self, g: GDevice, s: dict) -> None:
         """Sidetone, equalizer and power-off timer. Unset (None) means the headset keeps its
         own value: the first time we change one we remember the old value, and put it back
         when a profile without it comes up and when the service stops."""
+        target = self._soft_eq_target(g)
+        if target or g.uid in self.softeq.running:
+            try:
+                self.softeq.apply(g.uid, g.name, target, s.get("eq"))
+            except Exception as ex:      # PipeWire tools missing or misbehaving
+                log.warning("%s: software equalizer failed: %s", g.name, ex)
         if g.uid in self.asleep:
             return
         orig = self.audio_orig.setdefault(g.uid, {})
@@ -416,6 +431,7 @@ class Daemon:
                     elif not connected and existing:
                         log.info("disconnected: %s", existing.name)
                         self._forget_spy(existing.uid)
+                        self.softeq.stop(existing.uid)
                         if self.remapper:
                             self.remapper.forget(existing.uid)
                         self.mgr.remove(existing.uid)
@@ -460,6 +476,7 @@ class Daemon:
                     F.lighting_sw_control(g.hid, False)
                 if g.uid in self.audio_orig:
                     self._restore_audio(g)
+                self.softeq.stop(g.uid)
                 if g.uid in self.hw_spy:
                     F.spy_enable(g.hid, False)
                     self.hw_spy.discard(g.uid)
@@ -605,6 +622,7 @@ class Daemon:
             self.mgr.scan(probe_slots=force)
             for uid in before - set(self.mgr.devices):
                 self._forget_spy(uid)
+                self.softeq.stop(uid)
                 if self.remapper:
                     self.remapper.forget(uid)
             for uid in set(self.mgr.devices) - before:
@@ -681,6 +699,11 @@ class Daemon:
                 d["mbank"] = self.mbank.get(g.uid, 1)
             if g.uid in self.asleep:
                 d["asleep"] = True
+            target = self._soft_eq_target(g)
+            if target:
+                from .softeq import BANDS, DB
+                d["audio"] = dict(d.get("audio") or {"sidetone": False, "auto_off": False})
+                d["audio"]["eq"] = {"bands": BANDS, "min": -DB, "max": DB, "software": True}
             devs.append(d)
         return {"profile": self.profile, "locked": self.cfg.data.get("locked_profile"),
                 "app_detection": self.watcher.backend.name if self.watcher and self.watcher.backend else None,

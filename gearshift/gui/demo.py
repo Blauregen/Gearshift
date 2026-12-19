@@ -28,7 +28,8 @@ HEADSET = {
     "battery": {"percent": 63, "charging": False, "full": False},
     "dpi_index": 0, "gkeys": 0, "button_names": [],
     "audio": {"sidetone": True, "auto_off": True,
-              "eq": {"bands": [80, 240, 750, 2200, 6600], "min": -12, "max": 12}},
+              "eq": {"bands": [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000], "min": -12, "max": 12,
+                     "software": True}},
 }
 
 

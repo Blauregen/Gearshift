@@ -35,8 +35,9 @@ app with a G Hub-style interface.
 - **Headsets:** sidetone, equalizer (with presets) and auto power-off, per profile, plus
   lighting and battery. Each starts at *Headset default*, which leaves the headset's own
   value alone. Works with headsets that speak HID++ 2.0 on their own USB dongle or cable,
-  such as the G533, G535, G633, G635, G733, G933, G935 and PRO X Wireless. The G733 has no
-  equalizer here: it stores EQ settings but doesn't apply them (its EQ runs in G Hub on the PC).
+  such as the G533, G535, G633, G635, G733, G933, G935 and PRO X Wireless. Headsets whose own
+  equalizer doesn't change the sound (the G733: G Hub runs its EQ on the PC) get a 10-band
+  software equalizer through PipeWire instead.
 - Works on **Wayland and X11**: buttons are remapped below the compositor (evdev/uinput).
 - **Tray icon:** closing the window keeps Gearshift in the tray, where you can open or quit
   it (turn this off in the gear menu). `gearshift --hidden` starts straight into the tray.
@@ -116,6 +117,10 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
   remembers the headset's own values first and puts them back when you switch to a profile
   that doesn't set them, and when the service stops. A headset that is switched off stays
   listed as *switched off*, and gets its settings again when you switch it on.
+- The software equalizer is a PipeWire filter-chain (PipeWire's own filters, nothing extra to
+  install) that the service starts as an output called "&lt;headset&gt; (Gearshift EQ)", playing
+  into the headset. If the headset was your default output, the EQ output becomes the default
+  while it runs, and the headset is made the default again when it stops.
 - After an update the service restarts itself with the new code within about 20 seconds
   (`install.sh` restarts it right away). A window left in the tray offers a restart.
 - Mouse buttons the firmware doesn't send to Linux in host mode are found by reading the

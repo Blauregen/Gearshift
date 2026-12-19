@@ -38,6 +38,7 @@ gearshiftd -v                          # the real service (stop the installed on
 | `gearshift/daemon.py` | the service: applying profiles, actions, IPC |
 | `gearshift/remap.py` | button grab, assignments, G-Shift, macros, press-to-select |
 | `gearshift/evdev_lite.py` | minimal evdev/uinput via ioctl (no compiled deps) |
+| `gearshift/softeq.py` | software equalizer for headsets (PipeWire filter-chain) |
 | `gearshift/appwatch.py` | which app is in front (Hyprland, KWin, running games) |
 | `gearshift/config.py` | profile storage |
 | `gearshift/gui/` | the PySide6 interface |
