@@ -5,4 +5,8 @@ post_install() {
   echo ">>     exec-once = gearshiftd"
   echo ">> (or: systemctl --user enable --now gearshiftd), then replug your receiver."
 }
-post_upgrade() { post_install; }
+post_upgrade() {
+  modprobe uinput 2>/dev/null || true
+  udevadm control --reload-rules && udevadm trigger
+  echo ">> A running gearshiftd restarts itself with the new version within ~20 seconds."
+}

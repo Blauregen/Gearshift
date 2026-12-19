@@ -50,7 +50,8 @@ sudo udevadm trigger
 
 say "Starting the Gearshift service"
 systemctl --user daemon-reload
-systemctl --user enable --now gearshiftd.service
+systemctl --user enable gearshiftd.service
+systemctl --user restart gearshiftd.service   # an update must not leave the old version running
 
 for other in solaar piper ratbagd openrgb; do
   if pgrep -x "$other" >/dev/null 2>&1; then
