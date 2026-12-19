@@ -23,6 +23,8 @@ class FakeMouse:
         self.sw_light = None
         self.perkey_fills = []
         self.frames = 0
+        self.spy_on = False
+        self.spy_map = []
 
     def add_listener(self, fn):
         self._listeners.append(fn)
@@ -112,6 +114,12 @@ class FakeMouse:
             self.gkey_sw = p[0]
         elif fid == 0x1B04 and fn == 0:
             out[0] = 0
+        elif fid == 0x8110 and fn == 0:
+            out[0] = len(self.spy_map)
+        elif fid == 0x8110 and fn in (1, 2):
+            self.spy_on = fn == 1
+        elif fid == 0x8110 and fn == 3:
+            out[0:len(self.spy_map)] = bytes(self.spy_map)
         else:
             return err(7)
         return bytes([REPORT_LONG, dev, fidx, fnsw]) + bytes(out)
@@ -123,6 +131,30 @@ class FakeMouse:
             data = data[:1] + bytes([self.index]) + data[2:]
         resp = self.handle(data)
         return resp if match(resp) else None
+
+
+class FakeG502(FakeMouse):
+    """G502 LIGHTSPEED with the mouse button spy (0x8110). In host mode its firmware maps
+    buttons 6-9 (G7, G8, sniper, G9) to nothing, so evdev never sees them."""
+
+    HOST_MAP = [1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0]
+
+    def __init__(self, index=1, host_map=None):
+        super().__init__(index=index, name="G502 LIGHTSPEED Wireless Gaming Mouse")
+        self.features = FEATURES + [0x0003, 0x8110]
+        self.serial = b"\x50\x2a\x00\x01"
+        self.host_map = list(self.HOST_MAP if host_map is None else host_map)
+        self.spy_map = [0] * len(self.host_map)    # all zeros until host mode
+
+    def handle(self, pkt):
+        r = super().handle(pkt)
+        self.spy_map = self.host_map if self.mode == 2 else [0] * len(self.host_map)
+        return r
+
+    def spy_event(self, held: int) -> bytes:
+        """The notification the mouse sends while spying: bitmap of held buttons."""
+        idx = self.features.index(0x8110)
+        return bytes([0x11, self.index, idx, 0x00]) + held.to_bytes(2, "big") + bytes(14)
 
 
 class FakeKeyboard(FakeMouse):

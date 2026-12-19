@@ -43,6 +43,15 @@ class GDevice:
     button_names: list[str] = field(default_factory=list)
     legacy_uids: list[str] = field(default_factory=list)   # ids older versions used
     perkey: list[int] = field(default_factory=list)        # per-key lighting key ids
+    spy_mapping: list[int] = field(default_factory=list)   # 0x8110: HID button per physical button
+    spy_only: list[str] = field(default_factory=list)      # buttons evdev never sees (SPY_<n>)
+
+    def refresh_spy(self) -> None:
+        """Re-read which buttons evdev misses. Read only: safe to call while probing."""
+        if not self.spy_mapping:
+            return
+        self.spy_mapping = F.spy_mapping(self.hid, len(self.spy_mapping))
+        self.spy_only = F.spy_only_buttons(self.spy_mapping, self.button_names)
 
     def caps_dict(self) -> dict:
         return {
@@ -59,6 +68,7 @@ class GDevice:
             "gkeys": self.gkeys,
             "perkey_keys": len(self.perkey),
             "button_names": self.button_names,
+            "spy_buttons": self.spy_only,
             "buttons": len(self.evdev_paths) > 0,
         }
 
@@ -135,7 +145,18 @@ class DeviceManager:
             g.button_names = button_names_for(g.evdev_paths)
         except Exception:
             pass
+        try:
+            self._probe_spy(g)
+        except (HidppError, FeatureMissing, TimeoutError, OSError, IndexError) as e:
+            log.debug("%s: button spy: %s", g.name, e)
         return g
+
+    @staticmethod
+    def _probe_spy(g):
+        count = F.spy_button_count(g.hid)
+        if count:
+            g.spy_mapping = [0] * min(count, 16)
+            g.refresh_spy()
 
     @staticmethod
     def _probe_dpi(g):

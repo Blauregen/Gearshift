@@ -390,8 +390,10 @@ def button_list(dev: dict, assigned: set[str]) -> list[str]:
     if dev.get("kind") not in ("keyboard", "numpad", "headset"):
         names += [n for n in MOUSE_BASE if n in caps or not caps]
     names += gkeys
+    # buttons only the mouse's button spy reports (G502 G7/G8, sniper ...): always listed
+    names += [n for n in dev.get("spy_buttons", []) if isinstance(n, str) and n not in names]
     extra = [n for n in dict.fromkeys(seen + sorted(assigned))
-             if n not in names and (n.startswith(("BTN_", "KEY_", "CID_")) or n in gkeys)]
+             if n not in names and (n.startswith(("BTN_", "KEY_", "CID_", "SPY_")) or n in gkeys)]
     names += sorted(extra, key=lambda n: (not n.startswith("BTN_"), _code(n)))
     return names
 

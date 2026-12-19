@@ -51,6 +51,7 @@ class Daemon:
         self.errors: list[str] = []
         self.host_mode: set[str] = set()     # devices we switched to host mode
         self.sw_light: set[str] = set()      # devices whose lighting we took over
+        self.hw_spy: set[str] = set()        # devices with the 0x8110 button spy running
         self.lock = threading.RLock()
         self.profile = self.cfg.data["default_profile"]
         self.window = ("", "")
@@ -100,6 +101,8 @@ class Daemon:
             if need_host and g.uid not in self.host_mode:
                 attempt("host mode", lambda: F.set_onboard_mode(g.hid, F.HOST_MODE))
                 self.host_mode.add(g.uid)
+                # the buttons that reach evdev can differ in host mode: check again
+                attempt("button check", g.refresh_spy)
             elif not need_host:
                 # keyboards etc. keep running their own profile (and backlight)
                 def back_to_onboard():
@@ -125,6 +128,60 @@ class Daemon:
             if name.startswith("CID_"):
                 attempt("divert", lambda n=name: F.divert_key(g.hid, int(n[4:], 16), True))
         self._hook_notifications(g)
+        self._update_hw_spy(g)
+
+    # ------------------------------------------------------------ button spy (0x8110)
+    def _wants_hw_spy(self, g: GDevice) -> bool:
+        """Run the spy only while it is needed: a button that evdev never sees has an
+        assignment, or the Assignments page is waiting for a press."""
+        if not g.spy_only or not self.remapper:
+            return False
+        if time.time() < self.spy_until:
+            return True
+        s = self.cfg.device_settings(self.profile, g.uid)
+        table = list(s.get("assignments", {}).items()) + list(s.get("assignments_shift", {}).items())
+        return any(k in g.spy_only and a.get("type", "default") != "default" for k, a in table)
+
+    def _update_hw_spy(self, g: GDevice) -> None:
+        want = self._wants_hw_spy(g)
+        if want == (g.uid in self.hw_spy):
+            return
+        try:
+            F.spy_enable(g.hid, want)
+        except HW_ERRORS as ex:
+            log.warning("%s: button spy %s failed: %s", g.name, "start" if want else "stop", ex)
+            return
+        if want:
+            self._hook_notifications(g)
+            self.hw_spy.add(g.uid)
+        else:
+            self.hw_spy.discard(g.uid)
+            self._release_spy_buttons(g.uid)
+
+    def _release_spy_buttons(self, uid: str) -> None:
+        """Let go of anything still held, so a stopped spy never leaves a key down."""
+        old = self.gkey_state.pop(uid + ":spy", 0)
+        for bit in range(16):
+            if old & (1 << bit) and self.remapper:
+                self.remapper.dispatch(uid, f"{F.SPY_PREFIX}{bit + 1}", 0)
+
+    def _forget_spy(self, uid: str) -> None:
+        """Device gone: the spy dies with the link, and starts again when it is back."""
+        self.hw_spy.discard(uid)
+        self._release_spy_buttons(uid)
+
+    def _on_spy(self, g: GDevice, mask: int) -> None:
+        old = self.gkey_state.get(g.uid + ":spy", 0)
+        self.gkey_state[g.uid + ":spy"] = mask
+        for bit in range(16):
+            if not (mask ^ old) & (1 << bit):
+                continue
+            name, down = f"{F.SPY_PREFIX}{bit + 1}", 1 if mask & (1 << bit) else 0
+            if name not in g.spy_only:
+                continue          # evdev delivers this one: handled there, never twice
+            if down:
+                self._on_press(g.uid, name)
+            self.remapper.dispatch(g.uid, name, down)
 
     @staticmethod
     def _active_lighting(lighting: dict) -> dict:
@@ -191,6 +248,9 @@ class Daemon:
                             from .evdev_lite import ecodes as ec
                             self.remapper.out.key(ec.KEY_F1 + bit if bit < 10 else ec.KEY_F11 + bit - 10, down)
                 self.gkey_state[g.uid] = mask
+            elif fid == F.F_MOUSE_BUTTON_SPY and pkt[3] >> 4 == 0:
+                if g.uid in self.hw_spy:
+                    self._on_spy(g, F.spy_pressed(pkt[4:6]))
             elif fid == F.F_REPROG_KEYS_V4 and pkt[3] >> 4 == 0:
                 now = {struct.unpack(">H", pkt[i:i + 2])[0] for i in (4, 6, 8, 10)} - {0}
                 prev = self.gkey_state.get(g.uid + ":cid", set())
@@ -221,6 +281,7 @@ class Daemon:
                             self.apply_profile(only=g)
                     elif not connected and existing:
                         log.info("disconnected: %s", existing.name)
+                        self._forget_spy(existing.uid)
                         if self.remapper:
                             self.remapper.forget(existing.uid)
                         self.mgr.remove(existing.uid)
@@ -240,6 +301,9 @@ class Daemon:
             try:
                 if g.uid in self.sw_light:
                     F.lighting_sw_control(g.hid, False)
+                if g.uid in self.hw_spy:
+                    F.spy_enable(g.hid, False)
+                    self.hw_spy.discard(g.uid)
                 if g.uid in self.host_mode:
                     F.set_onboard_mode(g.hid, F.ONBOARD_MODE)
                 if g.gkeys:
@@ -280,11 +344,19 @@ class Daemon:
             for g in list(self.mgr.devices.values()):
                 if g.uid not in hooked and g.evdev_paths:
                     self.spy.watch(g.uid, g.evdev_paths)
+        for g in list(self.mgr.devices.values()):
+            if g.spy_only:
+                self._update_hw_spy(g)
         return self.last_press
 
     def _expire_spy(self) -> None:
         if self.spy and self.spy.devs and time.time() > self.spy_until:
             self.spy.unwatch_all()
+        if self.hw_spy and time.time() > self.spy_until:
+            with self.lock:
+                for g in list(self.mgr.devices.values()):
+                    if g.uid in self.hw_spy:
+                        self._update_hw_spy(g)
 
     # ------------------------------------------------------------ special actions
     def _special(self, uid: str, action: str, pressed: bool) -> None:
@@ -335,6 +407,7 @@ class Daemon:
             before = set(self.mgr.devices)
             self.mgr.scan(probe_slots=force)
             for uid in before - set(self.mgr.devices):
+                self._forget_spy(uid)
                 if self.remapper:
                     self.remapper.forget(uid)
             for uid in set(self.mgr.devices) - before:
@@ -473,6 +546,8 @@ def main() -> None:
         for g in mgr.scan():
             print(json.dumps(g.caps_dict(), indent=2))
             print("  evdev:", g.evdev_paths)
+            if g.spy_mapping:   # 0x8110: which HID button each physical button sends (0 = none)
+                print("  button spy mapping:", g.spy_mapping, " not in evdev:", g.spy_only or "-")
         if not mgr.devices:
             print("No HID++ devices answered. Check the udev rule / permissions (ls -l /dev/hidraw*).")
         os._exit(0)

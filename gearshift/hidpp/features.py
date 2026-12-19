@@ -338,3 +338,53 @@ def gkeys_software_control(dev: HidppDevice, on: bool = True) -> None:
 def set_mkey_leds(dev: HidppDevice, mask: int) -> None:
     if dev.has(F_MKEYS):
         dev.call(F_MKEYS, 1, mask)
+
+
+# ---------------------------------------------------------------- mouse button spy (0x8110)
+# Some mice (G502 family) send their extra buttons (G7/G8, sniper ...) as normal HID mouse
+# buttons only while an onboard profile runs. In host mode the firmware's button mapping can
+# leave them disabled, so they never reach evdev. The spy reports every physical button as a
+# HID++ notification instead: fn 0 event, params[0:2] = big-endian bitmap, bit 0 = button 1.
+F_MOUSE_BUTTON_SPY = 0x8110
+SPY_PREFIX = "SPY_"
+
+
+def spy_button_count(dev: HidppDevice) -> int:
+    return dev.call(F_MOUSE_BUTTON_SPY, 0)[0] if dev.has(F_MOUSE_BUTTON_SPY) else 0
+
+
+def spy_mapping(dev: HidppDevice, count: int) -> list[int]:
+    """HID button (1-16) each physical button sends; 0 = sends nothing. Read only."""
+    return list(dev.call(F_MOUSE_BUTTON_SPY, 3)[:count])
+
+
+def spy_enable(dev: HidppDevice, on: bool) -> None:
+    """Start (fn 1) or stop (fn 2) button notifications. Volatile: the device forgets it on
+    power-off; we stop it ourselves in Daemon.restore_devices()."""
+    if dev.has(F_MOUSE_BUTTON_SPY):
+        dev.call(F_MOUSE_BUTTON_SPY, 1 if on else 2)
+
+
+def spy_pressed(params: bytes) -> int:
+    """Bitmap of buttons held down, from a spy notification's parameters."""
+    return struct.unpack(">H", params[:2])[0]
+
+
+def spy_only_buttons(mapping: list[int], evdev_names: list[str]) -> list[str]:
+    """Physical buttons that do not come through evdev, named SPY_<n> (n counted from 1).
+
+    A button is missing from evdev when the firmware maps it to nothing, or to a HID button
+    the device's input node does not have. Without evdev names to compare against (no input
+    node found) only the unmapped ones count. A mapping that is all zeros is not a real
+    answer (some firmware reports that outside host mode), so it yields nothing."""
+    if not any(mapping):
+        return []
+    from ..remap import name_of   # lazy: keeps this module free of evdev
+    names = set(evdev_names)
+    out = []
+    for i, hid_button in enumerate(mapping, 1):
+        if hid_button == 0:
+            out.append(f"{SPY_PREFIX}{i}")
+        elif names and (not 1 <= hid_button <= 16 or name_of(0x110 + hid_button - 1) not in names):
+            out.append(f"{SPY_PREFIX}{i}")
+    return out
