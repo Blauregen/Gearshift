@@ -67,6 +67,8 @@ class DemoClient:
                                 {"class": "firefox", "title": "Mozilla Firefox"}]}
         if cmd == "poll_button":
             return self.press
+        if cmd == "record_start":
+            return {"ok": False}        # no real keyboards to grab in the demo
         if cmd == "reset_device":
             self.config["profiles"].get(a.get("profile"), {}).get("devices", {}).pop(a["uid"], None)
             for d in self.status["devices"]:

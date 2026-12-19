@@ -148,6 +148,7 @@ class DeviceHook:
     def __init__(self, uid: str, paths: list[str], remapper: "Remapper"):
         self.uid = uid
         self.r = remapper
+        self.record_target = False      # while the GUI records keys, they go to it, not the desktop
         self.devs = []
         for p in paths:
             try:
@@ -194,6 +195,13 @@ class DeviceHook:
                         pass
 
     def _event(self, ev):
+        if self.record_target and ev.type == e.EV_KEY and self.r.recording is not None:
+            if ev.value in (0, 1):
+                name = name_of(ev.code)
+                if name:
+                    self.r.recording.append({"name": name, "down": ev.value == 1,
+                                             "t": ev.sec + ev.usec / 1e6})
+            return              # swallowed: Alt+F4 & co. never reach the compositor
         if ev.type == e.EV_KEY:
             name = name_of(ev.code)
             if name and ev.value == 1 and self.r.on_press:
@@ -221,6 +229,8 @@ class Remapper:
         self.on_special = on_special
         self.on_press = None        # set by the daemon: on_press(uid, button_name)
         self.hooks: dict[str, DeviceHook] = {}
+        self.recording: list | None = None              # key events captured for the GUI
+        self._rec_hooks: set[str] = set()               # hooks that exist only for recording
         self.maps: dict[str, tuple[dict, dict]] = {}
         self.shift: dict[str, bool] = {}
         self.active: dict[tuple[str, str], dict] = {}   # (uid, button) -> action used at press
@@ -235,6 +245,10 @@ class Remapper:
             needs_hook = any(a.get("type", "default") != "default" and k.startswith(("BTN_", "KEY_"))
                              for k, a in list((assignments or {}).items()) + list((shifted or {}).items()))
             hook = self.hooks.get(uid)
+            if needs_hook:
+                self._rec_hooks.discard(uid)     # a recording hook the profile now needs stays
+            elif uid in self._rec_hooks:
+                return                           # still recording: record_stop() removes it
             if needs_hook and not hook and evdev_paths:
                 try:
                     self.hooks[uid] = DeviceHook(uid, evdev_paths, self)
@@ -243,6 +257,42 @@ class Remapper:
             elif not needs_hook and hook:
                 hook.close()
                 del self.hooks[uid]
+
+    # ------------------------------------------------------------ recording
+    def record_start(self, devices: dict[str, list[str]]) -> bool:
+        """Grab these keyboards and collect their key events instead of passing them on,
+        so a recorded shortcut (Alt+F4, Super ...) doesn't also act on the desktop."""
+        with self._lock:
+            self.recording = []
+            for uid, paths in devices.items():
+                if uid not in self.hooks and paths:
+                    try:
+                        self.hooks[uid] = DeviceHook(uid, paths, self)
+                        self._rec_hooks.add(uid)
+                    except OSError as ex:
+                        log.warning("cannot record from %s: %s", uid, ex)
+                        continue
+                if uid in self.hooks:
+                    self.hooks[uid].record_target = True
+            return any(h.record_target for h in self.hooks.values())
+
+    def record_take(self) -> list[dict]:
+        with self._lock:
+            if self.recording is None:
+                return []
+            out, self.recording = self.recording, []
+            return out
+
+    def record_stop(self) -> None:
+        with self._lock:
+            self.recording = None
+            for h in self.hooks.values():
+                h.record_target = False
+            for uid in self._rec_hooks:
+                hook = self.hooks.pop(uid, None)
+                if hook:
+                    hook.close()
+            self._rec_hooks.clear()
 
     def forget(self, uid: str) -> None:
         with self._lock:

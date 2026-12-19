@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QIcon, QLinearGradient,
                            QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QLineEdit, QSizePolicy, QWidget
@@ -306,8 +306,14 @@ def pretty_key(name: str) -> str:
 
 
 class KeyCapture(QLineEdit):
-    """Press a key combo; shows e.g. 'Ctrl + Shift + S', emits evdev names."""
+    """Press a key combo; shows e.g. 'Ctrl + Shift + S', emits evdev names.
+
+    With use_service(call), keys of the keyboards Gearshift manages are recorded by the
+    service while this field has focus. The service grabs those keyboards, so a recorded
+    shortcut such as Alt+F4 or Super is not also run by the desktop. Other keyboards still
+    come in through Qt as before."""
     captured = Signal(list)
+    POLL_MS = 50
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -315,22 +321,78 @@ class KeyCapture(QLineEdit):
         self.setReadOnly(True)
         self._held: list[str] = []
         self._combo: list[str] = []
+        self._call = None
+        self.service_recording = False
+        self._poll = QTimer(self); self._poll.setInterval(self.POLL_MS)
+        self._poll.timeout.connect(self._poll_service)
 
+    # ---------------------------------------------------------------- service
+    def use_service(self, call) -> None:
+        """call(cmd, **args) -> dict | None, e.g. Store.call."""
+        self._call = call
+
+    def start_service(self) -> bool:
+        if not self._call or self.service_recording:
+            return self.service_recording
+        r = self._call("record_start") or {}
+        self.service_recording = bool(r.get("ok"))
+        if self.service_recording:
+            self._poll.start()
+        return self.service_recording
+
+    def stop_service(self) -> None:
+        if self.service_recording:
+            self._poll.stop()
+            self._poll_service()            # keys released just before focus left
+            self.service_recording = False
+            if self._call:
+                self._call("record_stop")
+
+    def _poll_service(self):
+        r = self._call("record_poll") if self._call else None
+        if not r:
+            return
+        for ev in r.get("events", []):
+            (self._down if ev.get("down") else self._up)(ev["name"], ev.get("t"))
+        if not r.get("recording", True) and self.service_recording:
+            self._poll.stop(); self.service_recording = False
+
+    def focusInEvent(self, ev):
+        super().focusInEvent(ev)
+        self.start_service()
+
+    def focusOutEvent(self, ev):
+        self.stop_service()
+        super().focusOutEvent(ev)
+
+    def hideEvent(self, ev):
+        self.stop_service()
+        super().hideEvent(ev)
+
+    # ---------------------------------------------------------------- keys
     def keyPressEvent(self, ev):
         if ev.isAutoRepeat():
             return
         n = evdev_name(ev.nativeScanCode())
-        if n and n not in self._held:
+        if n:
+            self._down(n, None)
+
+    def keyReleaseEvent(self, ev):
+        if ev.isAutoRepeat():
+            return
+        n = evdev_name(ev.nativeScanCode())
+        if n:
+            self._up(n, None)
+
+    def _down(self, n: str, t: float | None):
+        if n not in self._held:
             if not self._held:
                 self._combo = []
             self._held.append(n)
             self._combo.append(n)
             self.setText(" + ".join(pretty_key(k) for k in self._combo))
 
-    def keyReleaseEvent(self, ev):
-        if ev.isAutoRepeat():
-            return
-        n = evdev_name(ev.nativeScanCode())
+    def _up(self, n: str, t: float | None):
         if n in self._held:
             self._held.remove(n)
         if not self._held and self._combo:

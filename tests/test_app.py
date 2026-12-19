@@ -128,6 +128,64 @@ def test_macro_can_be_edited_after_creating(qapp, monkeypatch):
     assert FakeEditor.last.opened_with[0] == "Spam 2"
 
 
+class FakeService:
+    """Stands in for the service's record_* commands."""
+    def __init__(self, ok=True):
+        self.ok, self.calls, self.queue = ok, [], []
+
+    def __call__(self, cmd, **a):
+        self.calls.append(cmd)
+        if cmd == "record_start":
+            return {"ok": self.ok}
+        if cmd == "record_poll":
+            out, self.queue = self.queue, []
+            return {"events": out, "recording": True}
+        return {"ok": True}
+
+
+def test_key_capture_records_through_service(qapp):
+    from gearshift.gui.widgets import KeyCapture
+    svc = FakeService()
+    cap = KeyCapture(); cap.use_service(svc)
+    got = []; cap.captured.connect(got.append)
+    assert cap.start_service() and cap.service_recording
+    svc.queue = [{"name": "KEY_LEFTALT", "down": True, "t": 1.0}, {"name": "KEY_F4", "down": True, "t": 1.1},
+                 {"name": "KEY_F4", "down": False, "t": 1.2}, {"name": "KEY_LEFTALT", "down": False, "t": 1.3}]
+    cap._poll_service()
+    assert got == [["KEY_LEFTALT", "KEY_F4"]] and "F4" in cap.text()
+    cap.stop_service()
+    assert svc.calls[-1] == "record_stop" and not cap.service_recording
+
+
+def test_key_capture_falls_back_to_qt_without_service_keyboard(qapp):
+    from gearshift.gui.widgets import KeyCapture
+    svc = FakeService(ok=False)
+    cap = KeyCapture(); cap.use_service(svc)
+    assert not cap.start_service()
+    cap.stop_service()
+    assert "record_stop" not in svc.calls
+
+
+def test_macro_recorder_uses_kernel_timestamps(qapp):
+    from gearshift.gui.pages import KeyRecorder
+    svc = FakeService()
+    rec = KeyRecorder(); rec.use_service(svc)
+    steps = []; rec.step.connect(steps.append)
+    rec.start_service()
+    svc.queue = [{"name": "KEY_LEFTALT", "down": True, "t": 10.0}, {"name": "KEY_F4", "down": True, "t": 10.12},
+                 {"name": "KEY_F4", "down": False, "t": 10.2}]
+    rec._poll_service()
+    assert steps == [{"down": "KEY_LEFTALT"}, {"delay": 120}, {"down": "KEY_F4"}, {"delay": 80}, {"up": "KEY_F4"}]
+    rec.stop_service()
+
+
+def test_macro_editor_records_through_the_store(qapp, monkeypatch):
+    from gearshift.gui.pages import MacroEditor
+    w, v = assign_view(monkeypatch)
+    dlg = MacroEditor(v, "", {"mode": "once", "steps": []})
+    assert dlg.rec._call == v.store.call and v.cap._call == v.store.call
+
+
 def test_update_banner_and_quiet_restart_from_tray(qapp, monkeypatch):
     from gearshift import updates as U
     w, _ = window(monkeypatch, tray=True)
