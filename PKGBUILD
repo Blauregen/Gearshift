@@ -22,5 +22,6 @@ package() {
   install -Dm644 "$startdir/data/gearshift-modules.conf"  "$pkgdir/usr/lib/modules-load.d/gearshift.conf"
   install -Dm644 "$startdir/data/gearshiftd.service"      "$pkgdir/usr/lib/systemd/user/gearshiftd.service"
   install -Dm644 "$startdir/data/gearshift.desktop"       "$pkgdir/usr/share/applications/gearshift.desktop"
-  install -Dm644 "$startdir/data/gearshift.svg"           "$pkgdir/usr/share/icons/hicolor/scalable/apps/gearshift.svg"
+  install -Dm644 "$startdir/gearshift/gui/gearshift.svg"  "$pkgdir/usr/share/icons/hicolor/scalable/apps/gearshift.svg"
+  install -Dm644 "$startdir/gearshift/gui/gearshift.svg"  "$pkgdir/usr/share/pixmaps/gearshift.svg"
 }

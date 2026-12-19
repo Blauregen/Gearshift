@@ -22,8 +22,22 @@ mkdir -p "$BIN" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hico
          "$HOME/.config/systemd/user"
 ln -sf "$APP/venv/bin/gearshift"  "$BIN/gearshift"
 ln -sf "$APP/venv/bin/gearshiftd" "$BIN/gearshiftd"
-sed "s|^Exec=gearshift|Exec=$BIN/gearshift|" data/gearshift.desktop > "$HOME/.local/share/applications/gearshift.desktop"
-cp data/gearshift.svg "$HOME/.local/share/icons/hicolor/scalable/apps/gearshift.svg"
+ICON="$HOME/.local/share/icons/hicolor/scalable/apps/gearshift.svg"
+cp gearshift/gui/gearshift.svg "$ICON"
+# Absolute icon path: shows up even where the icon theme cache is stale (issue #2)
+sed "s|^Exec=gearshift|Exec=$BIN/gearshift|; s|^Icon=.*|Icon=$ICON|" data/gearshift.desktop \
+    > "$HOME/.local/share/applications/gearshift.desktop"
+# Refresh menu and icon caches, so launchers pick up the icon without a re-login
+touch "$HOME/.local/share/icons/hicolor"
+if [ -f "$HOME/.local/share/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null; then
+  gtk-update-icon-cache -q -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+fi
+if command -v update-desktop-database >/dev/null; then
+  update-desktop-database -q "$HOME/.local/share/applications" 2>/dev/null || true
+fi
+for k in kbuildsycoca6 kbuildsycoca5; do
+  if command -v "$k" >/dev/null; then "$k" >/dev/null 2>&1 || true; break; fi
+done
 sed "s|^ExecStart=.*|ExecStart=$BIN/gearshiftd|; s|^WantedBy=.*|WantedBy=graphical-session.target default.target|" \
     data/gearshiftd.service > "$HOME/.config/systemd/user/gearshiftd.service"
 

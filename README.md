@@ -18,6 +18,8 @@ app with a G Hub-style interface.
 - **Assignments:** remap any button or key to key combos, mouse buttons, media keys, DPI
   actions, shell commands or macros. Includes a G-Shift layer and G-keys on keyboards
   (they act as F1–F5 until you assign them). Press a button on the device to select it.
+  Extra mouse buttons that don't reach Linux in host mode (such as the G502's G7/G8 and
+  sniper button) are read over HID++ instead, so they can be assigned too.
 - **Macros:** recorded with timing, in *no repeat*, *repeat while held* and *toggle* modes.
 - **Lighting:** fixed, breathing, colour cycle, pulse and ripple, per zone. Per-key keyboards
   are painted key by key. *Device default* leaves the device's own lighting alone.
@@ -26,6 +28,8 @@ app with a G Hub-style interface.
   on the drawing to select it.
 - **Battery** level for wireless devices.
 - Works on **Wayland and X11**: buttons are remapped below the compositor (evdev/uinput).
+- **Tray icon:** closing the window keeps Gearshift in the tray, where you can open or quit
+  it (turn this off in the gear menu). `gearshift --hidden` starts straight into the tray.
 
 | Sensitivity | Assignments |
 |---|---|
@@ -99,6 +103,10 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
   change live. When the service stops, every device gets its onboard profiles and own
   lighting back.
 - Buttons are only grabbed while the active profile remaps something on that device.
+- Mouse buttons the firmware doesn't send to Linux in host mode are found by reading the
+  mouse's button mapping (HID++ feature 0x8110, read only). Gearshift only starts the
+  mouse's button spy while one of them is assigned or the Assignments page waits for a
+  press, and stops it again when the service exits.
 - No compiled dependencies: Gearshift talks to evdev and uinput directly, so it installs
   on immutable distros without a compiler.
 

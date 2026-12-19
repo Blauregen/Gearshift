@@ -281,6 +281,8 @@ def evdev_name(scancode: int) -> str | None:
 
 
 def pretty_key(name: str) -> str:
+    if name.startswith("SPY_") and name[4:].isdigit():    # reported by the button spy (0x8110)
+        return f"Button {name[4:]}"
     if "_0x" in name:                                   # no Linux name: mouse button number
         code = int(name.split("_0x", 1)[1], 16)
         if 0x110 <= code <= 0x11F:

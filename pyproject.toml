@@ -26,3 +26,6 @@ gearshift = "gearshift.gui.app:main"
 
 [tool.setuptools.packages.find]
 include = ["gearshift*"]
+
+[tool.setuptools.package-data]
+"gearshift.gui" = ["gearshift.svg"]

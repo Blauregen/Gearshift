@@ -1,0 +1,65 @@
+"""Main window: app icon (issue #2) and tray icon (issue #1)."""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import pytest
+
+pytest.importorskip("PySide6")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QSettings
+from PySide6.QtGui import QCloseEvent
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+
+from gearshift.gui import app as A
+from gearshift.gui.demo import DemoClient
+
+
+@pytest.fixture
+def qapp(tmp_path):
+    QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, str(tmp_path))
+    qa = QApplication.instance() or QApplication([])
+    qa.setQuitOnLastWindowClosed(False)
+    return qa
+
+
+def window(monkeypatch, tray: bool):
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: tray))
+    quits = []
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: quits.append(1)))
+    w = A.MainWindow(DemoClient())
+    w.settings.clear()
+    w.tray_action.setChecked(True)
+    return w, quits
+
+
+def test_icon_ships_with_the_package():
+    assert os.path.isfile(A.ICON_FILE)
+    assert not A.app_icon().isNull()
+
+
+def test_close_hides_to_tray(qapp, monkeypatch):
+    w, quits = window(monkeypatch, tray=True)
+    w.show()
+    assert w.tray and w.tray.icon().cacheKey() and "Profile:" in w.tray.toolTip()
+    ev = QCloseEvent(); w.closeEvent(ev)
+    assert not ev.isAccepted() and not w.isVisible() and quits == []
+    w.toggle_window()                                  # tray click brings it back
+    assert w.isVisible()
+    w._refresh_tray_menu(); assert w.tray_toggle.text() in ("Hide Gearshift", "Show Gearshift")
+    w.quit()
+    assert quits == [1]
+
+
+def test_close_quits_when_tray_option_off(qapp, monkeypatch):
+    w, quits = window(monkeypatch, tray=True)
+    w.tray_action.setChecked(False)
+    assert QSettings("gearshift", "gearshift").value("close_to_tray", type=bool) is False
+    w.show()
+    ev = QCloseEvent(); w.closeEvent(ev)
+    assert ev.isAccepted() and quits == [1]
+
+
+def test_without_tray_host_close_quits(qapp, monkeypatch):
+    w, quits = window(monkeypatch, tray=False)
+    assert w.tray is None and not w.tray_action.isVisible()
+    ev = QCloseEvent(); w.closeEvent(ev)
+    assert ev.isAccepted() and quits == [1]
