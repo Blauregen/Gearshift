@@ -184,3 +184,24 @@ def test_macro_editor_records_through_the_store(qapp, monkeypatch):
     w, v = assign_view(monkeypatch)
     dlg = MacroEditor(v, "", {"mode": "once", "steps": []})
     assert dlg.rec._call == v.store.call and v.cap._call == v.store.call
+
+
+def test_mkey_bank_tabs(qapp, monkeypatch):
+    w, _ = window(monkeypatch, tray=False)
+    w.open_device("c33e:ff")
+    v = w.device.views["assign"]
+    assert [b.isVisibleTo(v) for b in v.bank_btns] == [True, True, True]
+    assert "MR" in v.names
+    v.select("G1"); v.assign({"type": "media", "key": "KEY_MUTE"})
+    v.bank_btns[1].click()                                    # M2
+    assert v.mbank == 2
+    v.assign({"type": "media", "key": "KEY_PLAYPAUSE"})
+    t = v._table()
+    assert t["G1"] == {"type": "media", "key": "KEY_MUTE"}
+    assert t["M2/G1"] == {"type": "media", "key": "KEY_PLAYPAUSE"}
+    row = next(r for r in v.rowgroup.buttons() if r.name == "G1")
+    assert "Play" in row.text()                               # shows the M2 assignment
+    v.bank_btns[0].click()
+    assert "Mute" in row.text()
+    w.open_device("c547:01")                                  # a mouse: no bank tabs
+    assert not any(b.isVisibleTo(v) for b in v.bank_btns)

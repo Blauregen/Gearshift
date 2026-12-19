@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 from .art import DeviceArt
+from ..config import bank_key
 from .widgets import BatteryBadge, ColorField, DpiTrack, KeyCapture, Swatch, icon, pretty_key
 
 
@@ -389,7 +391,7 @@ SYSTEM = [
     ("Disable", {"type": "disabled"}),
 ]
 BUTTON_LABELS = {"BTN_LEFT": "Left click", "BTN_RIGHT": "Right click", "BTN_MIDDLE": "Wheel click",
-                 "BTN_SIDE": "Back", "BTN_EXTRA": "Forward"}
+                 "BTN_SIDE": "Back", "BTN_EXTRA": "Forward", "MR": "MR"}
 MOUSE_BASE = ["BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE", "BTN_SIDE", "BTN_EXTRA"]
 # Mice whose extra buttons we know: (part of the device name, [(evdev name, label), ...]).
 # Input nodes declare 16 buttons whatever the mouse has, so these can't come from evdev.
@@ -430,6 +432,8 @@ def button_list(dev: dict, assigned: set[str]) -> list[str]:
         names += [n for n in MOUSE_BASE if n in caps or not caps]
         names += [n for n, _ in model_buttons(dev) if n not in names]
     names += gkeys
+    if gkeys and dev.get("mr_key"):
+        names.append("MR")
     # buttons only the mouse's button spy reports (G502 G7/G8, sniper ...): always listed
     names += [n for n in dev.get("spy_buttons", []) if isinstance(n, str) and n not in names]
     extra = [n for n in dict.fromkeys(seen + sorted(assigned))
@@ -537,9 +541,18 @@ class AssignView(QWidget):
             b.setCheckable(True); self.mode.addButton(b, i)
         bd.setChecked(True)
         self.mode.idClicked.connect(self._mode)
+        # M1..M3 on keyboards with M-keys: each bank has its own G-key assignments
+        self.mbank = 1
+        self.bankgroup = QButtonGroup(self)
+        self.bank_btns = []
+        for i in range(1, 4):
+            b = QPushButton(f"M{i}"); b.setCheckable(True); b.setToolTip(f"G-key assignments for M{i}")
+            self.bankgroup.addButton(b, i); self.bank_btns.append(b)
+        self.bankgroup.idClicked.connect(self._bank)
         self.warn = label("", "muted"); self.warn.setWordWrap(True)
         self.hint = label("", "muted"); self.hint.setAlignment(Qt.AlignCenter)
-        rl.addWidget(hbox("stretch", bd, bs, "stretch", spacing=0))
+        gap = QWidget(); gap.setFixedWidth(24)
+        rl.addWidget(hbox("stretch", bd, bs, gap, *self.bank_btns, "stretch", spacing=0))
         rl.addWidget(self.hint)
         rl.addWidget(self.warn)
         body = QHBoxLayout()
@@ -612,6 +625,14 @@ class AssignView(QWidget):
             dev = dict(dev, seen_buttons=list(dev.get("seen_buttons", [])) + [keep])
         names = button_list(dev, assigned)
         self.names = names
+        nbanks = min(dev.get("mkeys", 0) or 0, len(self.bank_btns)) if dev.get("gkeys") else 0
+        if self.uid != getattr(self, "_bank_uid", None):     # a new device: start on its active bank
+            self._bank_uid = self.uid
+            self.mbank = dev.get("mbank", 1) if nbanks else 1
+        self.mbank = min(self.mbank, max(nbanks, 1))
+        for i, b in enumerate(self.bank_btns, 1):
+            b.setVisible(nbanks > 1 and i <= nbanks)
+            b.setChecked(i == self.mbank)
         kb = dev.get("kind") in ("keyboard", "numpad")
         self.hint.setText("Press a G-key or any key on the keyboard to select it" if kb else
                           "Press a button on your mouse to select it — new buttons are added automatically")
@@ -636,15 +657,23 @@ class AssignView(QWidget):
         self.shift = i == 1
         self._refresh_rows()
 
+    def _bank(self, i):
+        self.mbank = i
+        self._refresh_rows()
+
+    def _key(self, name):
+        """Where a row's assignment is stored: G-keys per M-bank ("M2/G1"), the rest as is."""
+        return bank_key(self.mbank, name) if name and re.fullmatch(r"G\d+", name) else name
+
     def _refresh_rows(self):
         if not self.uid:
             return
         t = self._table()
         macros = self.store.config.get("macros", {})
         for r in self.rowgroup.buttons():
-            r.set_text(describe(t.get(r.name), macros))
-        self.art.marked = {n: describe(a, macros) for n, a in t.items()
-                           if a and a.get("type", "default") != "default"}
+            r.set_text(describe(t.get(self._key(r.name)), macros))
+        self.art.marked = {r.name: describe(t[self._key(r.name)], macros) for r in self.rowgroup.buttons()
+                           if t.get(self._key(r.name), {}).get("type", "default") != "default"}
         self.art.update()
 
     def _key_captured(self, keys):
@@ -688,13 +717,13 @@ class AssignView(QWidget):
             return
         t = self._table()
         if action.get("type") == "default":
-            t.pop(self.button, None)
+            t.pop(self._key(self.button), None)
         else:
             if self.button == "BTN_LEFT" and action.get("type") not in ("mouse",) and not self.shift:
                 if QMessageBox.question(self, "Remap left click?",
                                         "You're about to change your left mouse button. Continue?") != QMessageBox.Yes:
                     return
-            t[self.button] = copy.deepcopy(action)
+            t[self._key(self.button)] = copy.deepcopy(action)
         self._refresh_rows()
         self.store.commit()
 
@@ -711,7 +740,7 @@ class AssignView(QWidget):
         it = self.macro_list.currentItem()
         old = it.text() if it else None
         if old not in macros and self.uid and self.button:     # else: the selected button's macro
-            a = self._table().get(self.button) or {}
+            a = self._table().get(self._key(self.button)) or {}
             old = a.get("macro") if a.get("type") == "macro" else None
         if old not in macros:
             QMessageBox.information(self, "Edit macro", "Pick a macro in the list first.")
