@@ -498,6 +498,7 @@ class AssignView(QWidget):
         # keys
         # recorded keys wait for ASSIGN, so a wrong press never changes the button
         self.cap = KeyCapture(); self.cap.captured.connect(self._key_captured)
+        self.cap.use_service(store.call)
         self.cap_assign = QPushButton("ASSIGN"); self.cap_assign.setObjectName("primary")
         self.cap_assign.setEnabled(False); self.cap_assign.clicked.connect(self._assign_captured)
         cap_clear = QPushButton("CLEAR"); cap_clear.clicked.connect(self._clear_captured)
@@ -758,6 +759,9 @@ class MacroEditor(QDialog):
         self.mode.setCurrentIndex(max(0, self.mode.findData(macro.get("mode", "once"))))
         self.steps = QListWidget()
         self.rec = KeyRecorder(); self.rec.step.connect(self._add)
+        store = getattr(parent, "store", None)
+        if store is not None:
+            self.rec.use_service(store.call)
         self.delay = QSpinBox(); self.delay.setRange(0, 10000); self.delay.setValue(50); self.delay.setSuffix(" ms")
         add_delay = QPushButton("+ DELAY"); add_delay.clicked.connect(lambda: self._add({"delay": self.delay.value()}))
         self.auto_delay = QCheckBox("Record delays"); self.auto_delay.setChecked(True)
@@ -805,33 +809,26 @@ class KeyRecorder(KeyCapture):
         super().__init__()
         self.setPlaceholderText("Click here and type to record")
         self.record_delays = True
-        self._t = None
+        self._t = None          # (clock, time) of the last event
 
-    def _delay(self):
+    def _delay(self, t: float | None):
         import time
-        now = time.monotonic()
-        if self._t is not None and self.record_delays:
-            self.step.emit({"delay": int((now - self._t) * 1000)})
+        # service events carry the kernel's timestamp, Qt ones get the monotonic clock;
+        # never subtract one from the other
+        now = ("evdev", t) if t is not None else ("qt", time.monotonic())
+        if self._t is not None and self.record_delays and self._t[0] == now[0]:
+            self.step.emit({"delay": max(0, round((now[1] - self._t[1]) * 1000))})
         self._t = now
 
-    def keyPressEvent(self, ev):
-        from .widgets import evdev_name
-        if ev.isAutoRepeat():
-            return
-        n = evdev_name(ev.nativeScanCode())
-        if n:
-            self._delay(); self.step.emit({"down": n}); self.setText(f"recording… {pretty_key(n)}")
+    def _down(self, n, t):
+        self._delay(t); self.step.emit({"down": n}); self.setText(f"recording… {pretty_key(n)}")
 
-    def keyReleaseEvent(self, ev):
-        from .widgets import evdev_name
-        if ev.isAutoRepeat():
-            return
-        n = evdev_name(ev.nativeScanCode())
-        if n:
-            self._delay(); self.step.emit({"up": n})
+    def _up(self, n, t):
+        self._delay(t); self.step.emit({"up": n})
 
     def focusOutEvent(self, ev):
-        self._t = None; self.setText(""); super().focusOutEvent(ev)
+        super().focusOutEvent(ev)
+        self._t = None; self.setText("")
 
 
 # ---------------------------------------------------------------------- sensitivity

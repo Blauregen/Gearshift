@@ -21,6 +21,9 @@ app with a G Hub-style interface.
   On a G502, G6 (sniper) to G9 and the wheel tilts are listed by name. Extra mouse buttons
   that don't reach Linux in host mode are read over HID++ instead, so they can be assigned too.
 - **Macros:** recorded with timing, in *no repeat*, *repeat while held* and *toggle* modes.
+  While you record (a macro or a key for a button), the service grabs your Logitech keyboard,
+  so shortcuts like Alt+F4 or Super are recorded instead of acting on the desktop. Keys from
+  other keyboards still reach the desktop. Click outside the field to stop recording.
 - **Lighting:** fixed, breathing, colour cycle, pulse and ripple, per zone. Per-key keyboards
   are painted key by key. *Device default* leaves the device's own lighting alone.
 - **Device illustrations** lit live with your lighting (breathing, cycle and ripple animate),

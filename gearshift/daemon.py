@@ -47,6 +47,7 @@ class Daemon:
         self.seen_buttons: dict[str, list[str]] = self._load_seen()
         self.spy = None
         self.spy_until = 0.0
+        self.record_until = 0.0              # recording stops if the GUI stops asking
         self.watcher = None
         self.errors: list[str] = []
         self.host_mode: set[str] = set()     # devices we switched to host mode
@@ -385,7 +386,19 @@ class Daemon:
                 self._update_hw_spy(g)
         return self.last_press
 
+    def record_start(self) -> bool:
+        """Record from every keyboard Gearshift can grab (its own devices)."""
+        if not self.remapper:
+            return False
+        kbds = {g.uid: g.evdev_paths for g in list(self.mgr.devices.values())
+                if g.kind in ("keyboard", "numpad") and g.evdev_paths}
+        self.record_until = time.time() + 3.0
+        return self.remapper.record_start(kbds) if kbds else False
+
     def _expire_spy(self) -> None:
+        if self.remapper and self.remapper.recording is not None and time.time() > self.record_until:
+            log.info("key recording stopped: the window went away")
+            self.remapper.record_stop()
         if self.spy and self.spy.devs and time.time() > self.spy_until:
             self.spy.unwatch_all()
         if self.hw_spy and time.time() > self.spy_until:
@@ -518,6 +531,16 @@ class Daemon:
             return {"ok": True}
         if cmd == "reset_device":
             self.reset_device(a["uid"], a.get("profile") or self.profile)
+            return {"ok": True}
+        if cmd == "record_start":
+            return {"ok": self.record_start()}
+        if cmd == "record_poll":
+            self.record_until = time.time() + 3.0
+            events = self.remapper.record_take() if self.remapper else []
+            return {"events": events, "recording": bool(self.remapper and self.remapper.recording is not None)}
+        if cmd == "record_stop":
+            if self.remapper:
+                self.remapper.record_stop()
             return {"ok": True}
         if cmd == "poll_button":
             return self.poll_button()
