@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import queue
+import re
 import signal
 import socket
 import struct
@@ -136,8 +137,9 @@ class Daemon:
         # G-keys: with remapping available we take them over (unassigned ones act as
         # F1..Fn like G Hub does); without it the keyboard keeps its own behaviour.
         if g.gkeys:
-            attempt("g-keys", lambda: F.gkeys_software_control(g.hid, self.remapper is not None))
-            if g.mkeys and self.remapper is not None:
+            own = self._own_gkeys(g, assigns, shifted)
+            attempt("g-keys", lambda: F.gkeys_software_control(g.hid, own))
+            if g.mkeys and own:
                 # the firmware no longer lights the bank LEDs once we own the G-keys
                 attempt("m-key leds", lambda: F.set_mkey_leds(g.hid, 1 << (self.mbank.get(g.uid, 1) - 1)))
         for name in list(assigns) + list(shifted):
@@ -145,6 +147,18 @@ class Daemon:
                 attempt("divert", lambda n=name: F.divert_key(g.hid, int(n[4:], 16), True))
         self._hook_notifications(g)
         self._update_hw_spy(g)
+
+    def _own_gkeys(self, g: GDevice, assigns: dict, shifted: dict) -> bool:
+        """Keyboards: G-keys are ours whenever remapping works (unassigned ones send F1..Fn,
+        like G Hub). Headsets: their G-keys do something themselves (a G733 has two), so
+        they are only taken over while one of them is assigned."""
+        if self.remapper is None:
+            return False
+        if g.kind != "headset":
+            return True
+        gkey = re.compile(r"^(M\d+/)?G\d+$")
+        return any(gkey.match(k) and a.get("type", "default") != "default"
+                   for k, a in list(assigns.items()) + list(shifted.items()))
 
     # ------------------------------------------------------------ button spy (0x8110)
     def _wants_hw_spy(self, g: GDevice) -> bool:
@@ -297,7 +311,12 @@ class Daemon:
             log.info("%s: switched on", g.name)
             # a headset forgets sidetone/EQ when it powers off: set them again
             self.audio_orig.pop(g.uid, None)
-            threading.Thread(target=self.apply_profile, kwargs={"only": g}, daemon=True).start()
+
+            def wake():
+                if g.incomplete:
+                    self._finish_probe(g)
+                self.apply_profile(only=g)
+            threading.Thread(target=wake, daemon=True).start()
 
     # ------------------------------------------------------------ HID++ events
     def _hook_notifications(self, g: GDevice) -> None:
@@ -592,6 +611,19 @@ class Daemon:
                 g = self.mgr.devices[uid]
                 log.info("device: %s (%s) features=%d", g.name, g.uid, len(g.features))
                 self._migrate(g)
+                self.apply_profile(only=g)
+            if force:
+                for g in list(self.mgr.devices.values()):
+                    if g.incomplete and g.uid not in (set(self.mgr.devices) - before):
+                        self._finish_probe(g)
+
+    def _finish_probe(self, g: GDevice) -> None:
+        """Ask a half-probed device again; apply the profile if it now offers more."""
+        with self.lock:
+            if g.uid in self.asleep or g.uid not in self.mgr.devices:
+                return
+            if self.mgr.probe_features(g):
+                log.info("%s: probe completed%s", g.name, " (still incomplete)" if g.incomplete else "")
                 self.apply_profile(only=g)
 
     def _poll_battery(self) -> None:

@@ -140,3 +140,69 @@ def test_events_from_another_node_with_the_same_index_are_ignored(monkeypatch, t
     fake.on = False
     dm._on_hidpp(fake.adc_event(), object())          # e.g. a wired mouse, also 0xFF
     assert g.uid not in dm.asleep
+
+
+# ---------------------------------------------------------------- a real G733 (Daniel's trace)
+from tests.fake_device import Replay
+
+G733_TRACE = os.path.join(os.path.dirname(__file__), "data", "g733_probe.trace")
+G733_BANDS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+
+
+def scan_replay(monkeypatch, fake):
+    info = HidrawInfo("/dev/hidraw0", 0x46d, 0x0ab5, "G733", 3, "usb", True, DONGLE, "", long_only=True)
+    monkeypatch.setattr(M, "enumerate_hidraw", lambda: [info])
+    monkeypatch.setattr(M, "HidrawTransport", lambda path: fake)
+    monkeypatch.setattr(M, "evdev_nodes_for", lambda p: [])
+    mgr = M.DeviceManager()
+    mgr.scan()
+    return mgr
+
+
+def test_g733_trace(monkeypatch):
+    mgr = scan_replay(monkeypatch, Replay(G733_TRACE))
+    [g] = mgr.devices.values()
+    assert (g.name, g.kind, g.incomplete) == ("G733 Gaming Headset", "headset", False)
+    assert [(z.location, sorted(F.EFFECT_NAMES[e] for e in z.effects)) for z in g.zones] == [
+        ("logo", ["breathing", "cycle", "fixed", "off"]), ("primary", ["breathing", "cycle", "fixed", "off"])]
+    assert g.gkeys == 2 and g.sidetone and g.auto_off
+    assert g.eq.bands == G733_BANDS and (g.eq.db_min, g.eq.db_max) == (-12, 12)
+
+
+def test_half_answered_probe_is_finished_later(monkeypatch, tmp_path):
+    """The service probed the G733 while it was switching on: name and feature list came
+    back, the rest didn't, so only sidetone (known from the feature list) showed up."""
+    fake = Replay(G733_TRACE)
+    fake.mute = lambda pkt: pkt[2] in (4, 5, 6) or pkt[4:6] == b"\x1f\x20"
+    mgr = scan_replay(monkeypatch, fake)
+    [g] = mgr.devices.values()
+    assert g.incomplete and g.sidetone and not g.zones and not g.eq and not g.auto_off
+    dm = daemon(monkeypatch, tmp_path, mgr)
+    dm._hidraw_snapshot = ("x",)
+    monkeypatch.setattr("os.listdir", lambda p: ["x"])
+    dm.rescan(force=False)                     # the quick 3 s scan doesn't ask again
+    assert not g.zones
+    fake.mute = lambda pkt: False              # the headset is up now
+    dm.rescan(force=True)                      # the 30 s scan finishes the probe
+    assert not g.incomplete and len(g.zones) == 2 and g.eq and g.auto_off and g.gkeys == 2
+    assert dm.status()["devices"][0]["audio"]["eq"]["bands"] == G733_BANDS
+
+
+def test_headset_gkeys_are_only_taken_while_assigned(monkeypatch, tmp_path):
+    fake = Replay(G733_TRACE)
+    mgr = scan_replay(monkeypatch, fake)
+    [g] = mgr.devices.values()
+    dm = daemon(monkeypatch, tmp_path, mgr)
+    class Remap:                               # remapping available
+        hooks = {}
+        def configure(self, *a): pass
+    dm.remapper = Remap()
+    calls = []
+    monkeypatch.setattr(F, "gkeys_software_control", lambda dev, on: calls.append(on))
+    monkeypatch.setattr(F, "set_zone_effect", lambda *a, **k: None)
+    dm._apply_device(g, {"assignments": {}, "assignments_shift": {}})
+    assert calls == [False]                    # the headset's own G-key functions stay
+    dm._apply_device(g, {"assignments": {"G1": {"type": "media", "key": "KEY_MUTE"}}})
+    assert calls[-1] is True
+    kb = M.GDevice("kb", "G915", "keyboard", None, None, True, gkeys=5)
+    assert dm._own_gkeys(kb, {}, {})            # keyboards: always, unassigned send F1..F5

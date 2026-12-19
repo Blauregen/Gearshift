@@ -50,6 +50,7 @@ class GDevice:
     sidetone: bool = False                                 # headset: 0x8300
     eq: F.EqInfo | None = None                             # headset: 0x8310 bands
     auto_off: bool = False                                 # headset: 0x1F20 v2 power-off timer
+    incomplete: bool = False                               # some of the probe went unanswered
 
     def refresh_spy(self) -> None:
         """Re-read which buttons evdev misses. Read only: safe to call while probing."""
@@ -152,12 +153,7 @@ class DeviceManager:
             g.features = dev.list_features()
         except (HidppError, FeatureMissing, TimeoutError, OSError):
             pass
-        for probe in (self._probe_dpi, self._probe_rates, self._probe_zones, self._probe_gkeys,
-                      self._probe_perkey, self._probe_audio):
-            try:
-                probe(g)
-            except (HidppError, FeatureMissing, TimeoutError, OSError, IndexError, struct_error) as e:
-                log.debug("%s: %s", g.name, e)
+        self.probe_features(g)
         g.evdev_paths = evdev_nodes_for(info.path)
         try:
             from ..remap import button_names_for
@@ -169,6 +165,32 @@ class DeviceManager:
         except (HidppError, FeatureMissing, TimeoutError, OSError, IndexError) as e:
             log.debug("%s: button spy: %s", g.name, e)
         return g
+
+    PROBES = ("_probe_dpi", "_probe_rates", "_probe_zones", "_probe_gkeys", "_probe_perkey",
+              "_probe_sidetone", "_probe_eq", "_probe_auto_off")
+
+    def probe_features(self, g: GDevice) -> bool:
+        """Ask the device what it supports. Read only. A step the device didn't answer
+        (timeout, busy, I/O error) leaves g.incomplete set, so it is asked again later:
+        a headset that is just switching on answers its name but not much else yet.
+        Returns True when something new was found."""
+        before = repr(g.caps_dict())
+        g.incomplete = False
+        for name in self.PROBES:
+            try:
+                getattr(self, name)(g)
+            except FeatureMissing:
+                pass
+            except HidppError as e:
+                if e.v1 or e.code in (4, 5, 8):     # not there yet / hardware / busy
+                    g.incomplete = True
+                log.debug("%s: %s: %s", g.name, name, e)
+            except (TimeoutError, OSError) as e:
+                g.incomplete = True
+                log.warning("%s: %s didn't answer (%s), asking again later", g.name, name[7:], e)
+            except (IndexError, struct_error) as e:
+                log.debug("%s: %s: %s", g.name, name, e)
+        return repr(g.caps_dict()) != before
 
     @staticmethod
     def _probe_spy(g):
@@ -198,11 +220,16 @@ class DeviceManager:
             g.mr_key = g.hid.has(F.F_MR_KEY)
 
     @staticmethod
-    def _probe_audio(g):
-        """Headset sidetone, equalizer and power-off timer: reads only."""
+    def _probe_sidetone(g):
         g.sidetone = g.hid.has(F.F_SIDETONE)
+
+    @staticmethod
+    def _probe_eq(g):
         if g.hid.has(F.F_EQUALIZER):
             g.eq = F.eq_info(g.hid)
+
+    @staticmethod
+    def _probe_auto_off(g):
         g.auto_off = F.has_auto_off(g.hid)
 
     @staticmethod
