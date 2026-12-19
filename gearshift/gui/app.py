@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import QSettings, QSize, Qt
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton,
@@ -73,6 +73,20 @@ class MainWindow(QMainWindow):
         self.errbar.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.errbar.setStyleSheet("background:#3A2F14; color:#FFD58A; padding:8px;")
         v.addWidget(self.errbar)
+
+        # updated on disk while open (the tray keeps the window alive for days): offer a restart
+        self.updbar = QWidget(); self.updbar.setStyleSheet("background:#14324A;")
+        ul = QHBoxLayout(self.updbar); ul.setContentsMargins(12, 6, 12, 6)
+        ul.addWidget(QLabel("Gearshift was updated. Restart the window to use the new version."), 1)
+        restart = QPushButton("RESTART"); restart.setObjectName("primary"); restart.clicked.connect(self.restart)
+        ul.addWidget(restart)
+        self.updbar.hide()
+        v.addWidget(self.updbar)
+        from ..updates import UpdateWatch
+        self.updates = UpdateWatch()
+        self._upd_timer = QTimer(self, interval=10000)
+        self._upd_timer.timeout.connect(self._check_update)
+        self._upd_timer.start()
         self.stack = QStackedWidget(); v.addWidget(self.stack, 1)
         self.home = HomePage(self.store); self.device = DevicePage(self.store); self.profiles = ProfilesPage(self.store)
         for w in (self.home, self.device, self.profiles):
@@ -125,6 +139,22 @@ class MainWindow(QMainWindow):
         self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
         self.raise_()
         self.activateWindow()
+
+    def _check_update(self):
+        if self.updates.check():
+            self.updbar.show()
+            self._upd_timer.stop()
+            if self.tray and not self.isVisible():
+                self.restart()           # nothing open to lose: just come back as the new version
+
+    def restart(self):
+        from ..updates import restart_self
+        self.store.discard_pending()
+        self.store._flush()              # keep an edit made in the last moment
+        hidden = bool(self.tray) and not self.isVisible()
+        if self.tray:
+            self.tray.hide()
+        restart_self(["--hidden"] if hidden and "--hidden" not in sys.argv else [])
 
     def quit(self):
         self._quitting = True

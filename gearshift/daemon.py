@@ -77,6 +77,11 @@ class Daemon:
         except Exception as ex:
             log.warning("press-to-select disabled: %s", ex)
         self._hidraw_snapshot: tuple = ()
+        try:
+            from .updates import UpdateWatch
+            self.updates = UpdateWatch()
+        except Exception:
+            self.updates = None
 
     # ------------------------------------------------------------ applying
     def apply_profile(self, profile: str | None = None, only: GDevice | None = None) -> None:
@@ -510,10 +515,23 @@ class Daemon:
             if b:
                 self.battery[g.uid] = {"percent": b.percent, "charging": b.charging, "full": b.full}
 
+    def restart_if_updated(self) -> None:
+        """New code on disk (install.sh, makepkg, distro update): hand the devices back and
+        start again, so the service never keeps running the old version."""
+        if self.updates and self.updates.check():
+            log.info("Gearshift was updated on disk: restarting the service")
+            self.restore_devices()
+            if self.remapper:
+                self.remapper.close()
+            from .updates import restart_self
+            restart_self()
+
     def housekeeping(self) -> None:
         n = 0
         while True:
             try:
+                if n % 10 == 5:
+                    self.restart_if_updated()
                 self._expire_spy()
                 if n % 3 == 0:
                     # receivers announce link changes themselves; the 30 s slot scan is a safety net

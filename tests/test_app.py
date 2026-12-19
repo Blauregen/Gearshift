@@ -186,6 +186,23 @@ def test_macro_editor_records_through_the_store(qapp, monkeypatch):
     assert dlg.rec._call == v.store.call and v.cap._call == v.store.call
 
 
+def test_update_banner_and_quiet_restart_from_tray(qapp, monkeypatch):
+    from gearshift import updates as U
+    w, _ = window(monkeypatch, tray=True)
+    execs = []
+    monkeypatch.setattr(U, "restart_self", lambda extra=None: execs.append(extra))
+    w.show()
+    w.updates.check = lambda: True
+    w._check_update()
+    assert w.updbar.isVisibleTo(w) and execs == []      # window open: ask first
+    w.restart()
+    assert execs == [[]]
+    w2, _ = window(monkeypatch, tray=True)               # hidden in the tray: restart right away
+    w2.hide(); w2.updates.check = lambda: True
+    w2._check_update()
+    assert execs[-1] == ["--hidden"]
+
+
 def test_mkey_bank_tabs(qapp, monkeypatch):
     w, _ = window(monkeypatch, tray=False)
     w.open_device("c33e:ff")

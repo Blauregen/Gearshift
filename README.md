@@ -106,6 +106,8 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
   change live. When the service stops, every device gets its onboard profiles and own
   lighting back.
 - Buttons are only grabbed while the active profile remaps something on that device.
+- After an update the service restarts itself with the new code within about 20 seconds
+  (`install.sh` restarts it right away). A window left in the tray offers a restart.
 - Mouse buttons the firmware doesn't send to Linux in host mode are found by reading the
   mouse's button mapping (HID++ feature 0x8110, read only). Gearshift only starts the
   mouse's button spy while one of them is assigned or the Assignments page waits for a
