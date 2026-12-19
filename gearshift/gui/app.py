@@ -135,6 +135,11 @@ class MainWindow(QMainWindow):
             self.bring_up()
 
     def bring_up(self):
+        if not self.isVisible() and self.updates.changed():
+            # opened from the tray or the launcher after an update: start the new version
+            # instead of showing the old window (the 10 s check may not have run yet)
+            self.restart(hidden=False)
+            return
         self.show()
         self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
         self.raise_()
@@ -147,14 +152,18 @@ class MainWindow(QMainWindow):
             if self.tray and not self.isVisible():
                 self.restart()           # nothing open to lose: just come back as the new version
 
-    def restart(self):
+    def restart(self, hidden: bool | None = None):
         from ..updates import restart_self
         self.store.discard_pending()
         self.store._flush()              # keep an edit made in the last moment
-        hidden = bool(self.tray) and not self.isVisible()
+        if hidden is None:
+            hidden = bool(self.tray) and not self.isVisible()
         if self.tray:
             self.tray.hide()
-        restart_self(["--hidden"] if hidden and "--hidden" not in sys.argv else [])
+        if hidden:
+            restart_self(["--hidden"] if "--hidden" not in sys.argv else [])
+        else:
+            restart_self(drop=["--hidden"])      # started hidden (autostart), but now the window is wanted
 
     def quit(self):
         self._quitting = True

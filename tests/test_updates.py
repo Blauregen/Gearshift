@@ -37,3 +37,11 @@ def test_daemon_restores_devices_then_restarts(monkeypatch, tmp_path):
     dm.updates.check = lambda: True
     dm.restart_if_updated()
     assert calls == ["restore", "exec"]
+
+
+def test_changed_needs_no_settling(tmp_path):
+    f = tmp_path / "a.py"; f.write_text("x")
+    w = U.UpdateWatch(str(tmp_path))
+    assert not w.changed()
+    os.utime(f, (1e9, 2e9))
+    assert w.changed()
