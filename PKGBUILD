@@ -1,7 +1,7 @@
 # Maintainer: dmahringer
 # Build & install from this folder:  makepkg -si
 pkgname=gearshift
-pkgver=0.4.1
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Logitech G device control for Linux: DPI, lighting, buttons, macros, per-app profiles"
 arch=('any')

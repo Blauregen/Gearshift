@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
@@ -11,8 +12,8 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
                                QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
-from .widgets import (BatteryBadge, ColorField, DeviceArt, DpiTrack, KeyCapture, Swatch, icon,
-                      paint_device, pretty_key)
+from .art import DeviceArt
+from .widgets import BatteryBadge, ColorField, DpiTrack, KeyCapture, Swatch, icon, pretty_key
 
 
 def label(text, obj=None):
@@ -50,14 +51,15 @@ def hbox(*widgets, spacing=8):
 class DeviceCard(QWidget):
     clicked = Signal(str)
 
-    def __init__(self, dev: dict, glow: str):
+    def __init__(self, dev: dict, lighting: dict):
         super().__init__()
         self.uid = dev["uid"]
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(300, 380)
+        self.setFixedSize(480 if dev.get("kind") in ("keyboard", "numpad") else 280, 380)
         l = QVBoxLayout(self); l.setContentsMargins(10, 10, 10, 10)
         self.art = DeviceArt(dev.get("kind", "mouse"))
-        self.art.set_glow(glow)
+        self.art.set_device(dev)
+        self.art.set_lighting(lighting)
         name = label(dev["name"].upper(), "h1"); name.setAlignment(Qt.AlignCenter)
         name.setStyleSheet("font-size:16px;")
         name.setWordWrap(True)
@@ -90,7 +92,7 @@ class HomePage(QWidget):
         super().__init__()
         self.store = store
         l = QVBoxLayout(self); l.setContentsMargins(40, 30, 40, 30)
-        self.row = QHBoxLayout(); self.row.setSpacing(30)
+        self.row = QHBoxLayout(); self.row.setSpacing(16)
         holder = QWidget(); holder.setLayout(self.row)
         scroll = QScrollArea(); scroll.setWidget(holder); scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -109,7 +111,7 @@ class HomePage(QWidget):
     def rebuild(self):
         devs = self.store.status.get("devices", [])
         sig = [(d["uid"], d["name"], str(d.get("battery")),
-                self._glow(d["uid"])) for d in devs]
+                json.dumps(self._lighting(d["uid"]), sort_keys=True)) for d in devs]
         if sig == self._sig:
             return
         self._sig = sig
@@ -121,7 +123,7 @@ class HomePage(QWidget):
                 w.deleteLater()
         self.row.addStretch(1)
         for d in devs:
-            c = DeviceCard(d, self._glow(d["uid"]))
+            c = DeviceCard(d, self._lighting(d["uid"]))
             c.clicked.connect(self.open_device)
             self.row.addWidget(c)
         self.row.addStretch(1)
@@ -133,12 +135,11 @@ class HomePage(QWidget):
                            "No Logitech devices found.\n\nPlug in a device or switch it on. A wireless "
                            "keyboard or mouse that's asleep shows up as soon as you press a key or move it.")
 
-    def _glow(self, uid):
+    def _lighting(self, uid):
         prof = self.store.config["profiles"].get(self.store.profile, {})
-        s = prof.get("devices", {}).get(uid, {})
-        spec = s.get("lighting", {}).get("all") or {}
-        e = spec.get("effect", "onboard")
-        return "#333333" if e == "off" else ACCENT if e in ("onboard", "cycle") else spec.get("color", ACCENT)
+        base = self.store.config["profiles"].get(self.store.config.get("default_profile"), {})
+        s = prof.get("devices", {}).get(uid) or base.get("devices", {}).get(uid) or {}
+        return s.get("lighting", {})
 
 
 # ====================================================================== device page
@@ -246,7 +247,7 @@ class LightingView(QWidget):
     def load(self, uid):
         self.uid = uid
         dev = self.store.device(uid) or {}
-        self.art.kind = dev.get("kind", "mouse")
+        self.art.set_device(dev)
         self._loading = True
         self.zones.clear()
         self.zones.addItem("All zones", "all")
@@ -263,7 +264,12 @@ class LightingView(QWidget):
             if e in effects or (not effects and e in ("fixed", "off")):
                 self.effect.addItem(EFFECT_LABELS[e], e)
         self._loading = False
-        self.zone_key = "all"
+        light = self.store.settings(uid)["lighting"]
+        own = [k for k in light if k != "all"]
+        self.zone_key = "all" if "all" in light or not own else own[0]
+        self.zones.blockSignals(True)
+        self.zones.setCurrentIndex(max(0, self.zones.findData(self.zone_key)))
+        self.zones.blockSignals(False)
         self._show()
 
     def _spec(self, create=False):
@@ -287,9 +293,8 @@ class LightingView(QWidget):
         self._visibility()
         self._glow(s)
 
-    def _glow(self, s):
-        e = s.get("effect", "onboard")
-        self.art.set_glow("#2A2A2A" if e == "off" else ACCENT if e in ("onboard", "cycle") else s.get("color", ACCENT))
+    def _glow(self, _spec=None):
+        self.art.set_lighting(self.store.settings(self.uid)["lighting"])
 
     def _visibility(self):
         e = self.effect.currentData()
@@ -415,26 +420,11 @@ class ButtonRow(QPushButton):
         super().__init__()
         self.name = name
         self.setObjectName("flat"); self.setCheckable(True)
-        self.setMinimumWidth(320)
+        self.setMinimumWidth(250)
 
     def set_text(self, assigned):
         btn = BUTTON_LABELS.get(self.name) or pretty_key(self.name)
         self.setText(f"{btn}\n{assigned}")
-
-
-class AssignArt(DeviceArt):
-    """Device drawing with a marker on the selected button."""
-    def __init__(self):
-        super().__init__()
-        self.selected = None
-
-    def paintEvent(self, ev):
-        super().paintEvent(ev)
-        if self.selected in self.anchors:
-            p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
-            pt = self.anchors[self.selected]
-            p.setPen(QPen(QColor(ACCENT), 2)); p.setBrush(QColor(0, 180, 255, 60))
-            p.drawEllipse(pt, 12, 12)
 
 
 class AssignView(QWidget):
@@ -504,11 +494,13 @@ class AssignView(QWidget):
         rl.addWidget(self.hint)
         rl.addWidget(self.warn)
         body = QHBoxLayout()
-        self.art = AssignArt()
+        self.art = DeviceArt(interactive=True)
+        self.art.clicked.connect(self._art_clicked)
         self.rows_box = QVBoxLayout(); self.rows_box.setSpacing(2)
         rows = QWidget(); rows.setLayout(self.rows_box)
-        rs = QScrollArea(); rs.setWidget(rows); rs.setWidgetResizable(True); rs.setFixedWidth(340)
+        rs = QScrollArea(); rs.setWidget(rows); rs.setWidgetResizable(True); rs.setFixedWidth(280)
         body.addWidget(self.art, 1); body.addWidget(rs)
+        self.rows_scroll = rs
         rl.addLayout(body, 1)
         l.addWidget(p); l.addWidget(right, 1)
         self.rowgroup = QButtonGroup(self)
@@ -554,7 +546,9 @@ class AssignView(QWidget):
     def load(self, uid, keep=None):
         self.uid = uid
         dev = self.store.device(uid) or {}
-        self.art.kind = dev.get("kind", "mouse")
+        self.art.set_device(dev)
+        self.art.set_lighting(self.store.settings(uid).get("lighting", {}) if uid else {})
+        self.rows_scroll.setFixedWidth(210 if dev.get("kind") in ("keyboard", "numpad") else 280)
         while self.rows_box.count():
             it = self.rows_box.takeAt(0)
             w = it.widget()
@@ -597,8 +591,12 @@ class AssignView(QWidget):
         if not self.uid:
             return
         t = self._table()
+        macros = self.store.config.get("macros", {})
         for r in self.rowgroup.buttons():
-            r.set_text(describe(t.get(r.name), self.store.config.get("macros", {})))
+            r.set_text(describe(t.get(r.name), macros))
+        self.art.marked = {n: describe(a, macros) for n, a in t.items()
+                           if a and a.get("type", "default") != "default"}
+        self.art.update()
 
     def _refresh_macros(self):
         self.macro_list.clear()
@@ -610,6 +608,13 @@ class AssignView(QWidget):
         for r in self.rowgroup.buttons():
             r.setChecked(r.name == name)
         self.art.selected = name; self.art.update()
+
+    def _art_clicked(self, name):
+        if name in POINTER_KEYS and name == self.button:
+            return
+        if name not in self.names:
+            self.load(self.uid, keep=name)
+        self.select(name)
 
     def assign(self, action):
         if not self.uid or not self.button:
