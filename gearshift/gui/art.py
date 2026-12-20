@@ -399,7 +399,8 @@ class DeviceArt(QWidget):
         if not kb:
             for name, pt in self.anchors.items():
                 self._marker(p, pt, name, 2.2)
-            self._callouts(p, bounds)
+            if len(views) == 1:              # two leave no room; the list beside them says it too
+                self._callouts(p, bounds)
 
     def _scaled_to(self, pixmap: QPixmap, rect: QRectF) -> QPixmap:
         """Scaled once per size: animated lighting repaints 30 times a second."""

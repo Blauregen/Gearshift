@@ -190,8 +190,11 @@ def test_model_ids_are_read_from_the_device():
             super().__init__()
             self.features = [0x0000, 0x0001, 0x0003]
     h = HidppDevice(Fake(), 255)
-    h.call = lambda *a, **k: bytes.fromhex("020a1b2c3d000c40a9c09b00000100")     # a PRO X 2
-    assert F.model_ids(h) == (["40a9", "c09b"], 1)
+    answer = bytearray.fromhex("02000000" "00000c40a9c09b0000000100")     # a PRO X 2, without its serial
+    h.call = lambda *a, **k: bytes(answer)
+    assert F.model_ids(h) == (["40a9", "c09b"], 0)
+    answer[13] = 2
+    assert F.model_ids(h) == (["40a9", "c09b"], 2)
 
 
 def test_top_key_numbers_differ_between_keyboards():
