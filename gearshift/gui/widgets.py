@@ -6,7 +6,8 @@ import math
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QIcon, QLinearGradient,
                            QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
-from PySide6.QtWidgets import QLineEdit, QSizePolicy, QWidget
+from PySide6.QtWidgets import (QLineEdit, QListWidget, QListWidgetItem, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 
@@ -304,11 +305,18 @@ def pretty_key(name: str) -> str:
     if name.startswith("BTN_") and name[4:].isdigit():  # BTN_0..BTN_9
         return f"Extra button {int(name[4:]) + 1}"
     n = name.replace("KEY_", "").replace("BTN_", "")
+    if n.startswith("KP"):                              # number pad
+        sign = {"SLASH": "/", "ASTERISK": "*", "MINUS": "-", "PLUS": "+", "DOT": ".", "EQUAL": "="}
+        return "Num " + sign.get(n[2:], n[2:].title())
     return {"LEFTCTRL": "Ctrl", "RIGHTCTRL": "RCtrl", "LEFTSHIFT": "Shift", "RIGHTSHIFT": "RShift",
             "LEFTALT": "Alt", "RIGHTALT": "AltGr", "LEFTMETA": "Super", "PLAYPAUSE": "Play/Pause",
             "NEXTSONG": "Next track", "PREVIOUSSONG": "Previous track", "VOLUMEUP": "Volume up",
             "VOLUMEDOWN": "Volume down", "RIGHTMETA": "RSuper", "COMPOSE": "Menu", "SYSRQ": "Print",
             "KBDILLUMTOGGLE": "Brightness", "MUTE": "Mute", "SIDE": "Back", "EXTRA": "Forward",
+            "ESC": "Esc", "CAPSLOCK": "Caps Lock", "SCROLLLOCK": "Scroll Lock", "NUMLOCK": "Num Lock",
+            "PAGEUP": "Page Up", "PAGEDOWN": "Page Down", "102ND": "ISO key (left of Z)",
+            "GRAVE": "`", "MINUS": "-", "EQUAL": "=", "LEFTBRACE": "[", "RIGHTBRACE": "]", "BACKSLASH": "\\",
+            "SEMICOLON": ";", "APOSTROPHE": "'", "COMMA": ",", "DOT": ".", "SLASH": "/",
             "LEFT": "Left", "RIGHT": "Right", "MIDDLE": "Middle"}.get(n, n.title() if len(n) > 1 else n)
 
 
@@ -466,6 +474,13 @@ class KeyCapture(QLineEdit):
         """The last recorded combination (evdev names)."""
         return [m for m in self.sticky if m not in self._combo] + self._combo
 
+    def set_key(self, key: str) -> None:
+        """Take a key as if it had been pressed (picked from a list)."""
+        self.stop()
+        self._combo = [key]
+        self._show()
+        self.captured.emit(self.keys())
+
     def reset(self):
         self.stop()
         self._held, self._combo, self.sticky = [], [], []
@@ -486,6 +501,69 @@ def record_button(capture: "KeyCapture", idle: str = "● RECORD", busy: str = "
 
 
 MODIFIERS = [("KEY_LEFTCTRL", "CTRL"), ("KEY_LEFTSHIFT", "SHIFT"), ("KEY_LEFTALT", "ALT"), ("KEY_LEFTMETA", "SUPER")]
+
+
+KEY_LIST = [
+    ("Navigation", ["INSERT", "DELETE", "HOME", "END", "PAGEUP", "PAGEDOWN", "UP", "DOWN", "LEFT", "RIGHT"]),
+    ("Function keys", [f"F{i}" for i in range(1, 25)]),
+    ("Number pad", ["NUMLOCK", *(f"KP{i}" for i in range(10)), "KPSLASH", "KPASTERISK", "KPMINUS", "KPPLUS",
+                    "KPENTER", "KPDOT", "KPEQUAL"]),
+    ("System", ["ESC", "SYSRQ", "SCROLLLOCK", "PAUSE", "CAPSLOCK", "COMPOSE"]),
+    ("Editing", ["TAB", "ENTER", "BACKSPACE", "SPACE"]),
+    ("Modifiers", ["LEFTCTRL", "LEFTSHIFT", "LEFTALT", "LEFTMETA", "RIGHTCTRL", "RIGHTSHIFT", "RIGHTALT",
+                   "RIGHTMETA"]),
+    ("Letters", [chr(c) for c in range(ord("A"), ord("Z") + 1)]),
+    ("Numbers", [str(i) for i in range(10)]),
+    ("Symbols", ["GRAVE", "MINUS", "EQUAL", "LEFTBRACE", "RIGHTBRACE", "BACKSLASH", "SEMICOLON", "APOSTROPHE",
+                 "COMMA", "DOT", "SLASH", "102ND"]),
+]
+
+
+class KeyList(QWidget):
+    """Every key by name, with a search field: for keys the keyboard at hand doesn't have."""
+    picked = Signal(str)            # one click
+    activated = Signal(str)         # double click
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(6)
+        self.search = QLineEdit(); self.search.setPlaceholderText("Search keys, e.g. home, F13, num 5")
+        self.search.setClearButtonEnabled(True)
+        self.list = QListWidget()
+        for group, keys in KEY_LIST:
+            head = QListWidgetItem(group.upper()); head.setFlags(Qt.NoItemFlags)
+            head.setForeground(QColor(MUTED)); self.list.addItem(head)
+            for k in keys:
+                it = QListWidgetItem(pretty_key(f"KEY_{k}")); it.setData(Qt.UserRole, f"KEY_{k}")
+                self.list.addItem(it)
+        lay.addWidget(self.search); lay.addWidget(self.list, 1)
+        self.search.textChanged.connect(self._filter)
+        self.list.itemClicked.connect(lambda it: self._emit(self.picked, it))
+        self.list.itemDoubleClicked.connect(lambda it: self._emit(self.activated, it))
+
+    @staticmethod
+    def _emit(signal, it):
+        if it.data(Qt.UserRole):
+            signal.emit(it.data(Qt.UserRole))
+
+    def _filter(self, text: str):
+        """Rows whose name or group contains the text; a group's heading stays with its rows."""
+        text = text.strip().lower()
+        head, in_group = None, False
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if it.data(Qt.UserRole) is None:
+                head, in_group = it, text in it.text().lower()
+                head.setHidden(True)
+                continue
+            show = in_group or text in it.text().lower()
+            it.setHidden(not show)
+            if show:
+                head.setHidden(False)
+
+    def clear_choice(self):
+        self.list.setCurrentItem(None)
+        self.list.clearSelection()
 
 
 class ModifierBar(QWidget):

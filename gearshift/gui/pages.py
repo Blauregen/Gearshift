@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 from .art import DeviceArt
 from ..config import bank_key, key_base
-from .widgets import (BatteryBadge, ColorField, DpiTrack, KeyCapture, ModifierBar, Swatch, icon, pretty_key,
+from .widgets import (BatteryBadge, ColorField, DpiTrack, KeyCapture, KeyList, ModifierBar, Swatch, icon, pretty_key,
                       record_button)
 
 
@@ -622,12 +622,15 @@ class AssignView(QWidget):
         self.cap_assign.setEnabled(False); self.cap_assign.clicked.connect(self._assign_captured)
         cap_clear = QPushButton("CLEAR"); cap_clear.clicked.connect(self._clear_captured)
         self.cap_mods = ModifierBar(self.cap)
-        self.pages.addWidget(vbox(label("Press ● RECORD and a keystroke or key combination, then ASSIGN. Keys are "
-                                        "stored by physical position, so your German layout works. If the "
-                                        "desktop catches a shortcut (Super+L locks the screen), switch the "
-                                        "modifier on below and press only the key.", "muted"),
+        self.key_list = KeyList()
+        self.key_list.picked.connect(self.cap.set_key)
+        self.key_list.activated.connect(self._assign_captured)
+        self.cap.recording_changed.connect(lambda on: on and self.key_list.clear_choice())
+        self.pages.addWidget(vbox(label("Press ● RECORD and a key or combination, or pick a key from the list, then "
+                                        "ASSIGN. Switch on modifiers to add them, also for shortcuts the desktop "
+                                        "would catch (Super+L). Keys are named as on a US keyboard.", "muted"),
                                   hbox(self.cap_rec, self.cap), self.cap_mods,
-                                  hbox(cap_clear, "stretch", self.cap_assign), "stretch"))
+                                  hbox(cap_clear, "stretch", self.cap_assign), self.key_list))
         self.pages.widget(1).findChild(QLabel).setWordWrap(True)
         # actions (run a command / app)
         self.cmd_edit = QLineEdit(); self.cmd_edit.setPlaceholderText("e.g. obs, spotify, hyprctl dispatch ...")
@@ -807,6 +810,7 @@ class AssignView(QWidget):
     def _clear_captured(self):
         self.cap_mods.clear()
         self.cap.reset()
+        self.key_list.clear_choice()
         self.cap_assign.setEnabled(False)
 
     def _refresh_macros(self):
