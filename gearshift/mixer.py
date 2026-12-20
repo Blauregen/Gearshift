@@ -1,34 +1,48 @@
 """Mixer: Game, Chat, Media and Aux outputs and a Mic input, like a hardware mixer on the PC.
 
-Works with any headset (or speakers): everything happens in PipeWire. A child
-`pipewire -c` process runs one filter-chain per channel:
+Works with any headset (or speakers): everything happens in PipeWire. Each channel is a
+filter-chain in a child `pipewire -c` process of its own:
 
-    app streams -> "Game" / "Chat" / "Media" / "Aux" (virtual outputs) -> EQ -> volume -> the output device
+    app streams -> "Game" / "Chat" / "Media" / "Aux" (virtual outputs)
+                -> [virtual surround] -> EQ -> volume -> the channel's output device
     microphone  -> EQ -> volume -> "Mic" (virtual input that apps record from)
 
-While the mixer is on, Game is the default output and Mic the default input, so anything
-you haven't sorted lands in Game. Moving an app to another channel is remembered by the
-app's name: the next time it plays, Gearshift sends it to the same channel (PipeWire's
-`target.object` metadata, which WirePlumber follows, the same thing pavucontrol does).
+Every channel can play into its own device (Chat to the headset, Game to speakers...);
+by default they all use the mixer's output. While the mixer is on, Game is the default
+output and Mic the default input, so anything you haven't sorted lands in Game. Moving an
+app to another channel is remembered by the app's name: the next time it plays, Gearshift
+sends it to the same channel (PipeWire's `target.object` metadata, which WirePlumber
+follows, the same thing pavucontrol does).
 
-Volume and EQ change live (pw-cli set-param on the filter graph's controls), without a
-gap in the sound. The Arctis Nova Pro's ChatMix dial, when the mixer is on, balances the
-Game and Chat channels on top of their own volumes.
+The equalizer is parametric: 10 bands, each a biquad of any type (peaking, shelves, low
+and high pass, notch). Gearshift works out the filter coefficients itself and sets them
+on PipeWire's raw biquads, so every change - type included - is live, without a gap in
+the sound. Volume, mute, the master volume and the ChatMix balance (slider or the Arctis
+Nova Pro's dial) are live too.
+
+Virtual surround turns an output into a 7.1 one that games can play surround into, and
+mixes it down for headphones with a simple model of the head: each speaker reaches the far
+ear a little later and duller than the near one, and the rear ones are duller still. It
+uses only PipeWire's built-in filters, so it works without HRTF files. Switching it, or a
+channel's device, restarts only that channel.
 
 When the mixer stops (switched off, the service exiting), the previous default output and
 input come back and apps fall back to them.
 """
 from __future__ import annotations
 
+import cmath
+import copy
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
 import tempfile
 import time
 
-from .softeq import BANDS, DB, Q, clamp, default_sink, node_id
+from .softeq import default_sink, node_id
 
 log = logging.getLogger(__name__)
 
@@ -37,9 +51,176 @@ CHANNELS = OUTPUTS + ("mic",)
 LABELS = {"game": "Game", "chat": "Chat", "media": "Media", "aux": "Aux", "mic": "Mic"}
 TOOLS = ("pipewire", "pw-dump", "pw-cli", "pw-metadata")
 PREFIX = "gearshift_mix_"
+RATE = 48000
 # apps whose process name says nothing (Wine/Proton, interpreters): go by their app name
 GENERIC_BINARIES = {"wine", "wine64", "wine-preloader", "wine64-preloader", "wineserver", "python", "python3",
                     "java", "electron", "node", "pw-play", "pw-cat", "paplay", "aplay", "ffplay", "mpv"}
+
+# ---------------------------------------------------------------- equalizer
+
+BAND_TYPES = ("peaking", "lowshelf", "highshelf", "lowpass", "highpass", "notch")
+BANDS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+DB = 12
+FREQ_MIN, FREQ_MAX = 20, 20000
+Q_MIN, Q_MAX = 0.1, 10.0
+
+
+def flat_bands() -> list[dict]:
+    return [{"type": "lowshelf" if i == 0 else "highshelf" if i == len(BANDS) - 1 else "peaking",
+             "freq": float(hz), "gain": 0.0, "q": 0.7 if i in (0, len(BANDS) - 1) else 1.41, "on": True}
+            for i, hz in enumerate(BANDS)]
+
+
+def bands(eq) -> list[dict]:
+    """Always 10 complete bands. Also takes plain gains per band (the first mixer)."""
+    out = flat_bands()
+    for i, b in enumerate((eq or [])[:len(BANDS)]):
+        if isinstance(b, (int, float)):
+            b = {"gain": b}
+        o = out[i]
+        o["type"] = b.get("type") if b.get("type") in BAND_TYPES else o["type"]
+        o["freq"] = float(max(FREQ_MIN, min(FREQ_MAX, b.get("freq", o["freq"]))))
+        o["gain"] = float(max(-DB, min(DB, b.get("gain", o["gain"]))))
+        o["q"] = float(max(Q_MIN, min(Q_MAX, b.get("q", o["q"]))))
+        o["on"] = bool(b.get("on", True))
+    return out
+
+
+def biquad(b: dict, rate: int = RATE) -> tuple:
+    """RBJ cookbook coefficients (b0, b1, b2, a1, a2), normalised to a0 = 1."""
+    if not b.get("on", True):
+        return (1.0, 0.0, 0.0, 0.0, 0.0)
+    t, f, g, q = b["type"], min(b["freq"], rate * 0.45), b["gain"], max(b["q"], 0.01)
+    if t in ("peaking", "lowshelf", "highshelf") and abs(g) < 1e-6:
+        return (1.0, 0.0, 0.0, 0.0, 0.0)
+    a = 10 ** (g / 40)
+    w = 2 * math.pi * f / rate
+    cw, alpha = math.cos(w), math.sin(w) / (2 * q)
+    if t == "peaking":
+        c = (1 + alpha * a, -2 * cw, 1 - alpha * a, 1 + alpha / a, -2 * cw, 1 - alpha / a)
+    elif t == "lowshelf":
+        s = 2 * math.sqrt(a) * alpha
+        c = (a * ((a + 1) - (a - 1) * cw + s), 2 * a * ((a - 1) - (a + 1) * cw), a * ((a + 1) - (a - 1) * cw - s),
+             (a + 1) + (a - 1) * cw + s, -2 * ((a - 1) + (a + 1) * cw), (a + 1) + (a - 1) * cw - s)
+    elif t == "highshelf":
+        s = 2 * math.sqrt(a) * alpha
+        c = (a * ((a + 1) + (a - 1) * cw + s), -2 * a * ((a - 1) + (a + 1) * cw), a * ((a + 1) + (a - 1) * cw - s),
+             (a + 1) - (a - 1) * cw + s, 2 * ((a - 1) - (a + 1) * cw), (a + 1) - (a - 1) * cw - s)
+    elif t == "lowpass":
+        c = ((1 - cw) / 2, 1 - cw, (1 - cw) / 2, 1 + alpha, -2 * cw, 1 - alpha)
+    elif t == "highpass":
+        c = ((1 + cw) / 2, -(1 + cw), (1 + cw) / 2, 1 + alpha, -2 * cw, 1 - alpha)
+    else:  # notch
+        c = (1.0, -2 * cw, 1.0, 1 + alpha, -2 * cw, 1 - alpha)
+    a0 = c[3]
+    return tuple(round(x / a0, 9) for x in (c[0], c[1], c[2], c[4], c[5]))
+
+
+def response(eq, freqs, rate: int = RATE) -> list[float]:
+    """The whole EQ's gain in dB at each frequency (for drawing the curve)."""
+    coeffs = [biquad(b, rate) for b in bands(eq)]
+    out = []
+    for f in freqs:
+        z = cmath.exp(-1j * 2 * math.pi * f / rate)
+        h = 1.0
+        for b0, b1, b2, a1, a2 in coeffs:
+            h *= (b0 + b1 * z + b2 * z * z) / (1 + a1 * z + a2 * z * z)
+        out.append(20 * math.log10(max(abs(h), 1e-9)))
+    return out
+
+
+def _raw(name: str, c) -> str:
+    """A raw biquad. Its starting coefficients have to go in its config (PipeWire 1.0
+    starts it silent otherwise); after that the b0..a2 controls change them live."""
+    b0, b1, b2, a1, a2 = c
+    return (f'{{ type = builtin name = {name} label = bq_raw config = {{ coefficients = [ '
+            f'{{ rate = {RATE} b0 = {b0} b1 = {b1} b2 = {b2} a0 = 1.0 a1 = {a1} a2 = {a2} }} ] }} }}')
+
+
+def _raw_params(name: str, c) -> list[str]:
+    b0, b1, b2, a1, a2 = c
+    return [f'"{name}:b0" {b0}', f'"{name}:b1" {b1}', f'"{name}:b2" {b2}', f'"{name}:a0" 1.0',
+            f'"{name}:a1" {a1}', f'"{name}:a2" {a2}']
+
+
+def _preset(changes: dict) -> list[dict]:
+    out = flat_bands()
+    for i, ch in changes.items():
+        out[i].update({k: float(v) if k != "type" else v for k, v in ch.items()})
+    return out
+
+
+# presets of our own: band index -> changes over flat
+PRESETS = {
+    "output": {
+        "Flat": _preset({}),
+        "Bass boost": _preset({0: {"gain": 6}, 1: {"gain": 5}, 2: {"gain": 3}, 3: {"gain": 1}}),
+        "Footsteps": _preset({0: {"gain": -4}, 1: {"gain": -3}, 2: {"gain": -2}, 6: {"gain": 3},
+                              7: {"gain": 5}, 8: {"gain": 3}}),
+        "Voice clarity": _preset({0: {"type": "highpass", "freq": 80, "q": 0.7}, 1: {"gain": -2},
+                                  6: {"gain": 3}, 7: {"gain": 3}, 9: {"gain": -2}}),
+        "Cinema": _preset({0: {"gain": 4}, 1: {"gain": 3}, 4: {"gain": -2}, 8: {"gain": 2}, 9: {"gain": 3}}),
+        "Bright": _preset({7: {"gain": 2}, 8: {"gain": 4}, 9: {"gain": 5}}),
+    },
+    "mic": {
+        "Flat": _preset({}),
+        "Clear voice": _preset({0: {"type": "highpass", "freq": 90, "q": 0.7}, 3: {"gain": -2},
+                                6: {"gain": 3}, 7: {"gain": 4}}),
+        "Warm broadcast": _preset({0: {"type": "highpass", "freq": 70, "q": 0.7}, 2: {"gain": 3},
+                                   3: {"gain": 2}, 5: {"gain": -2}, 7: {"gain": 2}}),
+        "Cut rumble": _preset({0: {"type": "highpass", "freq": 120, "q": 0.7}}),
+    },
+}
+
+
+def preset_kind(channel: str) -> str:
+    return "mic" if channel == "mic" else "output"
+
+
+def all_presets(cfg: dict, channel: str) -> dict:
+    """Built-in presets, then the user's own, for this kind of channel."""
+    kind = preset_kind(channel)
+    out = dict(PRESETS[kind])
+    for name, p in (cfg.get("presets") or {}).items():
+        if p.get("kind", "output") == kind:
+            out[name] = bands(p.get("bands"))
+    return out
+
+
+# ---------------------------------------------------------------- virtual surround
+
+SPEAKERS = ("FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR")
+AZIMUTH = {"FL": 30, "FR": -30, "FC": 0, "LFE": 0, "RL": 150, "RR": -150, "SL": 90, "SR": -90}
+HEAD = 0.0875          # m, radius
+SOUND = 343.0          # m/s
+
+
+def ear_path(speaker: str, ear: str) -> tuple[float, float, float]:
+    """(delay s, high-shelf dB, gain) from a speaker to an ear: a spherical head (Woodworth
+    ITD), shadow on the far side, the pinna dulling sounds from behind."""
+    az = AZIMUTH[speaker]
+    if speaker == "LFE":
+        return 0.0, 0.0, 0.3
+    if speaker == "FC":
+        return 0.0, 0.0, 0.45
+    theta = math.radians(az if ear == "L" else -az)        # > 0: on this ear's side
+    lateral = abs(math.sin(theta))
+    shelf = -4.0 if abs(az) > 90 else 0.0
+    if theta >= 0:
+        delay, g = 0.0, 1.0
+    else:
+        t = abs(theta) if abs(theta) <= math.pi / 2 else math.pi - abs(theta)
+        delay = HEAD / SOUND * (t + math.sin(t))
+        shelf -= 9.0 * lateral
+        g = 1.0 - 0.25 * lateral
+    return round(delay, 6), shelf, round(g * 0.6, 4)
+
+
+def _shelf(db: float):
+    return biquad({"type": "highshelf", "freq": 1800.0, "gain": db, "q": 0.7, "on": True})
+
+
+# ---------------------------------------------------------------- pipewire config
 
 def node_name(channel: str) -> str:
     return PREFIX + channel
@@ -70,78 +251,110 @@ def channel_settings(cfg: dict, channel: str) -> dict:
     c.setdefault("volume", 100)
     c.setdefault("mute", False)
     c.setdefault("eq", None)
+    c.setdefault("preset", None)
+    c.setdefault("device", None)
+    c.setdefault("spatial", False)
     return c
 
 
-def _graph(gains, vol: float, indent: str) -> tuple[str, str]:
-    gains = clamp(gains)
-    nodes = []
-    for i, hz in enumerate(BANDS):
-        lbl = "bq_lowshelf" if i == 0 else "bq_highshelf" if i == len(BANDS) - 1 else "bq_peaking"
-        q = Q if lbl == "bq_peaking" else 0.7
-        nodes.append(f'{{ type = builtin name = b{i} label = {lbl} '
-                     f'control = {{ "Freq" = {float(hz)} "Q" = {q} "Gain" = {float(gains[i])} }} }}')
-    nodes.append(f'{{ type = builtin name = vol label = mixer control = {{ "Gain 1" = {float(vol)} }} }}')
-    links = [f'{{ output = "b{i}:Out" input = "b{i + 1}:In" }}' for i in range(len(BANDS) - 1)]
-    links.append(f'{{ output = "b{len(BANDS) - 1}:Out" input = "vol:In 1" }}')
-    return ("\n".join(indent + n for n in nodes), "\n".join(indent + x for x in links))
+def chatmix_split(pos) -> tuple[int, int]:
+    """ChatMix slider (-100 all game .. 0 both full .. 100 all chat) -> (game %, chat %)."""
+    pos = max(-100, min(100, int(pos or 0)))
+    return 100 - max(0, pos), 100 - max(0, -pos)
 
 
-def _module(channel: str, target: str | None, gains, vol: float) -> str:
-    nodes, links = _graph(gains, vol, " " * 20)
+def chatmix_pos(game: int, chat: int) -> int:
+    """The other way round, for the dial's (game %, chat %)."""
+    return 100 - game if game < 100 else -(100 - chat)
+
+
+def _eq_names(spatial: bool) -> list[tuple[str, int]]:
+    if spatial:
+        return [(f"eq{e}{i}", i) for e in "LR" for i in range(len(BANDS))]
+    return [(f"eq{i}", i) for i in range(len(BANDS))]
+
+
+def graph(eq, vol: float, spatial: bool) -> str:
+    """The filter.graph of a channel, its controls as they should start."""
+    coeffs = [biquad(b) for b in bands(eq)]
+    nodes, links = [], []
+    last = len(BANDS) - 1
+    if not spatial:
+        nodes += [_raw(f"eq{i}", c) for i, c in enumerate(coeffs)]
+        nodes.append(f'{{ type = builtin name = vol label = mixer control = {{ "Gain 1" = {vol} }} }}')
+        links += [f'{{ output = "eq{i}:Out" input = "eq{i + 1}:In" }}' for i in range(last)]
+        links.append(f'{{ output = "eq{last}:Out" input = "vol:In 1" }}')
+        inputs, outputs = '"eq0:In"', '"vol:Out"'
+    else:
+        for k, sp in enumerate(SPEAKERS):
+            nodes.append(f"{{ type = builtin name = c{sp} label = copy }}")
+            for ear in "LR":
+                delay, shelf, _g = ear_path(sp, ear)
+                nodes.append(f'{{ type = builtin name = d{sp}{ear} label = delay config = {{ "max-delay" = 0.002 }} '
+                             f'control = {{ "Delay (s)" = {delay} }} }}')
+                nodes.append(_raw(f"s{sp}{ear}", _shelf(shelf)))
+                links += [f'{{ output = "c{sp}:Out" input = "d{sp}{ear}:In" }}',
+                          f'{{ output = "d{sp}{ear}:Out" input = "s{sp}{ear}:In" }}',
+                          f'{{ output = "s{sp}{ear}:Out" input = "mix{ear}:In {k + 1}" }}']
+        for ear in "LR":
+            gains = " ".join(f'"Gain {k + 1}" = {ear_path(sp, ear)[2]}' for k, sp in enumerate(SPEAKERS))
+            nodes.append(f"{{ type = builtin name = mix{ear} label = mixer control = {{ {gains} }} }}")
+            nodes += [_raw(f"eq{ear}{i}", c) for i, c in enumerate(coeffs)]
+            nodes.append(f'{{ type = builtin name = vol{ear} label = mixer control = {{ "Gain 1" = {vol} }} }}')
+            links.append(f'{{ output = "mix{ear}:Out" input = "eq{ear}0:In" }}')
+            links += [f'{{ output = "eq{ear}{i}:Out" input = "eq{ear}{i + 1}:In" }}' for i in range(last)]
+            links.append(f'{{ output = "eq{ear}{last}:Out" input = "vol{ear}:In 1" }}')
+        inputs = " ".join(f'"c{sp}:In"' for sp in SPEAKERS)
+        outputs = '"volL:Out" "volR:Out"'
+    pad = " " * 20
+    return ("filter.graph = {\n                nodes = [\n" + "\n".join(pad + n for n in nodes) +
+            "\n                ]\n                links = [\n" + "\n".join(pad + x for x in links) +
+            f"\n                ]\n                inputs = [ {inputs} ]\n                outputs = [ {outputs} ]"
+            "\n            }")
+
+
+def config(channel: str, target: str | None, eq, vol: float, spatial: bool = False) -> str:
+    """A complete `pipewire -c` file for one channel."""
     name = node_name(channel)
-    desc = LABELS[channel]
+    desc = LABELS[channel] + (" (Gearshift, 7.1)" if spatial else " (Gearshift)")
     target_prop = f'target.object = "{target}"' if target else ""
     if channel == "mic":
-        streams = f"""            audio.channels = 1
+        streams_ = f"""            audio.channels = 1
             audio.position = [ MONO ]
             capture.props = {{
                 node.name = "{name}.input"
                 node.passive = true
+                audio.rate = {RATE}
                 {target_prop}
             }}
             playback.props = {{
                 node.name = "{name}"
                 node.description = "Mic (Gearshift)"
                 media.class = Audio/Source
+                audio.rate = {RATE}
             }}"""
     else:
-        streams = f"""            audio.channels = 2
+        cap = ("audio.channels = 8\n                audio.position = [ FL FR FC LFE RL RR SL SR ]" if spatial
+               else "audio.channels = 2\n                audio.position = [ FL FR ]")
+        streams_ = f"""            audio.channels = 2
             audio.position = [ FL FR ]
             capture.props = {{
                 node.name = "{name}"
-                node.description = "{desc} (Gearshift)"
+                node.description = "{desc}"
                 media.class = Audio/Sink
+                audio.rate = {RATE}
+                {cap}
             }}
             playback.props = {{
                 node.name = "{name}.output"
                 node.passive = true
                 stream.dont-remix = true
+                audio.rate = {RATE}
+                audio.channels = 2
+                audio.position = [ FL FR ]
                 {target_prop}
             }}"""
-    return f"""    {{ name = libpipewire-module-filter-chain
-        args = {{
-            node.description = "{desc} (Gearshift)"
-            media.name = "{desc} (Gearshift)"
-            filter.graph = {{
-                nodes = [
-{nodes}
-                ]
-                links = [
-{links}
-                ]
-                inputs = [ "b0:In" ]
-                outputs = [ "vol:Out" ]
-            }}
-{streams}
-        }}
-    }}"""
-
-
-def config(output: str | None, mic: str | None, state: dict) -> str:
-    """A complete `pipewire -c` file with every channel. state: channel -> (gains, gain)."""
-    mods = "\n".join(_module(ch, mic if ch == "mic" else output, *state[ch]) for ch in CHANNELS)
-    return f"""# written by gearshiftd: the mixer (Game, Chat, Media, Aux, Mic)
+    return f"""# written by gearshiftd: the mixer's {LABELS[channel]} channel
 context.properties = {{ log.level = 2 }}
 context.spa-libs = {{
     audio.convert.* = audioconvert/libspa-audioconvert
@@ -152,15 +365,27 @@ context.modules = [
     {{ name = libpipewire-module-protocol-native }}
     {{ name = libpipewire-module-client-node }}
     {{ name = libpipewire-module-adapter }}
-{mods}
+    {{ name = libpipewire-module-filter-chain
+        args = {{
+            node.description = "{desc}"
+            media.name = "{desc}"
+            {graph(eq, vol, spatial)}
+{streams_}
+        }}
+    }}
 ]
 """
 
 
-def props_param(gains, vol: float) -> str:
-    """pw-cli set-param Props value for every control of one channel."""
-    pairs = " ".join(f'"b{i}:Gain" {g}' for i, g in enumerate(clamp(gains)))
-    return f'{{ params = [ {pairs} "vol:Gain 1" {vol} ] }}'
+def props_params(eq, vol: float, spatial: bool = False, chunk: int = 24) -> list[str]:
+    """pw-cli set-param Props values for every control of one channel. In parts: pw-cli
+    builds the value in a 1 KiB buffer and quietly sends nothing if it doesn't fit."""
+    coeffs = [biquad(b) for b in bands(eq)]
+    pairs = []
+    for name, i in _eq_names(spatial):
+        pairs += _raw_params(name, coeffs[i])
+    pairs += [f'"{v}:Gain 1" {vol}' for v in (("volL", "volR") if spatial else ("vol",))]
+    return ["{ params = [ " + " ".join(pairs[i:i + chunk]) + " ] }" for i in range(0, len(pairs), chunk)]
 
 
 # ---------------------------------------------------------------- reading pw-dump
@@ -225,8 +450,7 @@ def streams(dump: list) -> list[dict]:
     out = []
     for o in _nodes(dump):
         p = _props(o)
-        if p.get("media.class") != "Stream/Output/Audio" or ours(p.get("node.name")) \
-                or str(p.get("node.name", "")).startswith("gearshift_"):
+        if p.get("media.class") != "Stream/Output/Audio" or str(p.get("node.name", "")).startswith("gearshift_"):
             continue
         dest = linked.get(o["id"])
         out.append({"id": o["id"], "serial": p.get("object.serial", o["id"]), "app": app_key(p),
@@ -243,21 +467,22 @@ class Mixer:
     def __init__(self, run=subprocess.run, popen=subprocess.Popen, which=shutil.which):
         self.run, self.popen = run, popen
         self.available = all(which(t) for t in TOOLS)
-        self.proc = None
-        self.path = None
-        self.target = (None, None)           # (output, mic) the process plays into
-        self.output = None                   # the output device actually used
-        self.applied: dict[str, tuple] = {}  # channel -> (gains, gain) last set
+        self.procs: dict[str, dict] = {}     # channel -> {proc, path, target, spatial}
+        self.applied: dict[str, tuple] = {}  # channel -> (eq, gain) last set
         self.nodes: dict[str, int] = {}      # channel -> PipeWire node id
         self.prev_sink = None                # default output/input before the mixer took them
         self.prev_source = None
         self.dial: tuple[int, int] | None = None     # ChatMix (game, chat) while a dial drives it
-        self.routed: dict[int, str] = {}     # stream id -> channel we sent it to
+        self.routed: dict[int, str | None] = {}      # stream id -> channel we decided for it
         self._dump: tuple[float, list] = (0.0, [])
 
     @property
     def running(self) -> bool:
-        return self.proc is not None and self.proc.poll() is None
+        return bool(self.procs) and all(p["proc"].poll() is None for p in self.procs.values())
+
+    def target(self, channel: str):
+        p = self.procs.get(channel)
+        return p["target"] if p else None
 
     # ------------------------------------------------------------ pipewire
     def dump(self, max_age: float = 0.0) -> list:
@@ -298,15 +523,28 @@ class Mixer:
 
     # ------------------------------------------------------------ control
     def wanted(self, cfg: dict) -> dict:
-        """channel -> (gains, gain) from the settings and the dial."""
+        """channel -> (eq bands, gain) from the settings, master, ChatMix and the dial."""
+        master = channel_settings(cfg, "master")
+        mfactor = gain(master["volume"], master["mute"])
+        game, chat = self.dial if self.dial else chatmix_split(cfg.get("chatmix", 0))
         out = {}
         for ch in CHANNELS:
             c = channel_settings(cfg, ch)
-            factor = 1.0
-            if self.dial and ch in ("game", "chat"):
-                factor = gain(self.dial[0] if ch == "game" else self.dial[1])
-            out[ch] = (clamp(c["eq"]), gain(c["volume"], c["mute"], factor))
+            factor = 1.0 if ch == "mic" else mfactor
+            if ch == "game":
+                factor *= gain(game)
+            elif ch == "chat":
+                factor *= gain(chat)
+            out[ch] = (bands(c["eq"]), gain(c["volume"], c["mute"], factor))
         return out
+
+    def device_for(self, cfg: dict, ch: str, dump: list):
+        c = channel_settings(cfg, ch)
+        if c["device"]:
+            return c["device"]
+        if ch != "mic" and cfg.get("output"):
+            return cfg["output"]
+        return self._fallback(dump, "Audio/Source" if ch == "mic" else "Audio/Sink")
 
     def apply(self, cfg: dict) -> None:
         """Bring the mixer in line with its settings: start, stop, change live."""
@@ -315,13 +553,29 @@ class Mixer:
             self.stop()
             return
         dump = self.dump()
-        output = cfg.get("output") or self._fallback(dump, "Audio/Sink")
-        mic = cfg.get("mic") or self._fallback(dump, "Audio/Source")
+        if not self.procs:
+            cur = default_sink(dump)
+            self.prev_sink = cur if usable(cur) else None
+            cur = default_source(dump)
+            self.prev_source = cur if usable(cur) else None
         want = self.wanted(cfg)
-        if not self.running or self.target != (output, mic):
-            self._start(output, mic, want, dump)
-        else:
-            self._update(want)
+        started = []
+        for ch in CHANNELS:
+            target = self.device_for(cfg, ch, dump)
+            spatial = bool(channel_settings(cfg, ch)["spatial"]) and ch in OUTPUTS
+            cur = self.procs.get(ch)
+            if cur and cur["proc"].poll() is None and cur["target"] == target and cur["spatial"] == spatial:
+                continue
+            self._start(ch, target, spatial, want[ch], dump)
+            started.append(ch)
+        if started:
+            dump = self._wait_for([node_name(ch) for ch in started])
+            self._find_nodes(dump)
+            if not ours(default_sink(dump)):
+                self._set_default("default.configured.audio.sink", node_name("game"))
+            if not ours(default_source(dump)):
+                self._set_default("default.configured.audio.source", node_name("mic"))
+        self._update(want)
         self.route(cfg.get("apps") or {})
 
     def _fallback(self, dump: list, media_class: str) -> str | None:
@@ -336,35 +590,24 @@ class Mixer:
             return cur
         return next(iter(sorted(names)), None)
 
-    def _start(self, output, mic, want: dict, dump: list) -> None:
-        restart = self.running
+    def _start(self, ch: str, target, spatial: bool, want: tuple, dump: list) -> None:
+        restart = ch in self.procs
         if restart:
-            # apps in the channels lose them for a moment: send them back afterwards
-            self.routed = {s["id"]: ch for s, ch in ((s, self.routed.get(s["id"], "new")) for s in streams(dump))
-                           if not s["channel"] and ch != "new"}
-            self._kill()
-        if self.prev_sink is None:
-            cur = default_sink(dump)
-            self.prev_sink = cur if usable(cur) else None
-        if self.prev_source is None:
-            cur = default_source(dump)
-            self.prev_source = cur if usable(cur) else None
-        fd, path = tempfile.mkstemp(prefix="gearshift-mixer-", suffix=".conf",
+            # apps in this channel lose it for a moment: send them back afterwards
+            for s in streams(dump):
+                if s["channel"] == ch:
+                    self.routed.pop(s["id"], None)
+            self._kill(ch)
+        fd, path = tempfile.mkstemp(prefix=f"gearshift-mixer-{ch}-", suffix=".conf",
                                     dir=os.environ.get("XDG_RUNTIME_DIR") or None)
         with os.fdopen(fd, "w") as f:
-            f.write(config(output, mic, want))
-        self.path = path
-        self.proc = self.popen(["pipewire", "-c", path], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        self.target, self.output = (output, mic), output
-        self.applied = dict(want)
-        self.nodes = {}
-        log.info("mixer %s (output %s, mic %s)", "restarted" if restart else "started", output, mic)
-        dump = self._wait_for([node_name(ch) for ch in CHANNELS])
-        self._find_nodes(dump)
-        if not ours(default_sink(dump)):
-            self._set_default("default.configured.audio.sink", node_name("game"))
-        if not ours(default_source(dump)):
-            self._set_default("default.configured.audio.source", node_name("mic"))
+            f.write(config(ch, target, want[0], want[1], spatial))
+        proc = self.popen(["pipewire", "-c", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs[ch] = {"proc": proc, "path": path, "target": target, "spatial": spatial}
+        self.applied[ch] = want
+        self.nodes.pop(ch, None)
+        log.info("mixer: %s %s (%s%s)", LABELS[ch], "restarted" if restart else "started", target,
+                 ", virtual surround" if spatial else "")
 
     def _wait_for(self, names, timeout: float = 3.0) -> list:
         end = time.monotonic() + timeout
@@ -382,16 +625,23 @@ class Mixer:
 
     def _update(self, want: dict) -> None:
         for ch, w in want.items():
-            if self.applied.get(ch) == w:
+            if ch not in self.procs or self.applied.get(ch) == w:
                 continue
             if ch not in self.nodes:
                 self._find_nodes(self.dump())
             nid = self.nodes.get(ch)
             if nid is None:
                 continue
-            r = self.run(["pw-cli", "set-param", str(nid), "Props", props_param(*w)],
-                         capture_output=True, timeout=5)
-            if r.returncode:
+            old = self.applied.get(ch)
+            parts = props_params(*w, self.procs[ch]["spatial"])
+            if old and old[0] == w[0]:
+                parts = parts[-1:]               # only the volume changed: it is in the last part
+            r = None
+            for part in parts:
+                r = self.run(["pw-cli", "set-param", str(nid), "Props", part], capture_output=True, timeout=5)
+                if r.returncode:
+                    break
+            if r is not None and r.returncode:
                 log.warning("mixer: changing %s failed: %s", ch, (r.stderr or "").strip())
                 self.nodes.pop(ch, None)
                 continue
@@ -400,14 +650,14 @@ class Mixer:
     def set_dial(self, cfg: dict, game: int | None, chat: int | None = None) -> None:
         """The ChatMix dial moved (game None: no dial any more)."""
         self.dial = None if game is None else (game, chat)
-        if self.running:
+        if self.procs:
             self._update(self.wanted(cfg or {}))
 
     def route(self, apps: dict, dump: list | None = None) -> None:
         """Send apps to the channel remembered for them. A stream is only moved when it
         first shows up or its app's channel changes, so a move made elsewhere (pavucontrol)
         isn't fought over."""
-        if not self.running:
+        if not self.procs:
             return
         dump = dump if dump is not None else self.dump()
         live = streams(dump)
@@ -428,31 +678,34 @@ class Mixer:
 
     def status(self, cfg: dict) -> dict:
         dump = self.dump(max_age=0.5)
+        on = bool(self.procs)
         return {"available": self.available, "running": self.running,
-                "output": self.target[0] if self.running else None,
-                "mic": self.target[1] if self.running else None,
+                "devices": {ch: self.target(ch) for ch in CHANNELS} if on else {},
                 "outputs": devices(dump, "Audio/Sink"), "inputs": devices(dump, "Audio/Source"),
-                "streams": streams(dump) if self.running else [],
+                "streams": streams(dump) if on else [],
                 "dial": {"game": self.dial[0], "chat": self.dial[1]} if self.dial else None}
 
     # ------------------------------------------------------------ stop
-    def _kill(self) -> None:
-        proc, self.proc = self.proc, None
-        if proc and proc.poll() is None:
+    def _kill(self, ch: str) -> None:
+        cur = self.procs.pop(ch, None)
+        self.nodes.pop(ch, None)
+        self.applied.pop(ch, None)
+        if not cur:
+            return
+        proc = cur["proc"]
+        if proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        if self.path:
-            try:
-                os.unlink(self.path)
-            except OSError:
-                pass
-            self.path = None
+        try:
+            os.unlink(cur["path"])
+        except OSError:
+            pass
 
     def stop(self) -> None:
-        if self.proc is None:
+        if not self.procs:
             return
         try:
             dump = self.dump()
@@ -465,7 +718,12 @@ class Mixer:
                 self._set_default("default.configured.audio.source", self.prev_source)
         except (OSError, subprocess.SubprocessError):
             pass
-        self._kill()
+        for ch in list(self.procs):
+            self._kill(ch)
         self.prev_sink = self.prev_source = None
-        self.target, self.output, self.nodes, self.routed, self.applied = (None, None), None, {}, {}, {}
+        self.routed = {}
         log.info("mixer stopped")
+
+
+def save_preset(cfg: dict, name: str, channel: str, eq) -> None:
+    cfg.setdefault("presets", {})[name] = {"kind": preset_kind(channel), "bands": copy.deepcopy(bands(eq))}

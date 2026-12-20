@@ -1,22 +1,31 @@
-"""The Mixer page: Game, Chat, Media, Aux and Mic channels, apps dragged between them."""
+"""The Mixer page: a Mixer tab (Master, Game, Chat, Media, Aux, Mic, ChatMix, apps dragged
+between channels) and one tab per channel (parametric EQ, presets, virtual surround)."""
 from __future__ import annotations
 
 import copy
+import math
 
-from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QMenu, QPushButton, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
+                               QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
+                               QMessageBox, QPushButton, QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
+from .. import mixer as MX
 from ..config import DEFAULT_CONFIG
-from ..softeq import BANDS, DB
-from .theme import LINE, MUTED, TEXT
+from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 
-OUTPUTS = ("game", "chat", "media", "aux")
-LABELS = {"game": "GAME", "chat": "CHAT", "media": "MEDIA", "aux": "AUX", "mic": "MIC"}
-COLORS = {"game": "#00B4FF", "chat": "#3DFF6E", "media": "#FF8A00", "aux": "#B14DFF", "mic": "#FF3DAE"}
-HINTS = {"game": "Everything you haven't sorted plays here", "chat": "Voice chat: Discord, TeamSpeak, Mumble",
-         "media": "Music, videos, browser", "aux": "Anything else you want on its own slider"}
+OUTPUTS = MX.OUTPUTS
+TABS = ("mixer",) + MX.CHANNELS
+LABELS = {"master": "MASTER", "game": "GAME", "chat": "CHAT", "media": "MEDIA", "aux": "AUX", "mic": "MIC",
+          "mixer": "MIXER"}
+COLORS = {"master": TEXT, "game": "#00B4FF", "chat": "#3DFF6E", "media": "#FF8A00", "aux": "#B14DFF",
+          "mic": "#FF3DAE", "mixer": ACCENT}
+HINTS = {"master": "Every output channel", "game": "Everything you haven't sorted",
+         "chat": "Discord, TeamSpeak, Mumble", "media": "Music, videos, browser", "aux": "Anything else",
+         "mic": "What apps hear from you"}
+TYPE_NAMES = {"peaking": "Peak", "lowshelf": "Low shelf", "highshelf": "High shelf", "lowpass": "Low pass",
+              "highpass": "High pass", "notch": "Notch"}
 MIME = "application/x-gearshift-app"
 
 
@@ -36,10 +45,40 @@ def mixer_settings(config: dict) -> dict:
 
 def channel(config: dict, ch: str) -> dict:
     c = mixer_settings(config)["channels"].setdefault(ch, {})
-    c.setdefault("volume", 100)
-    c.setdefault("mute", False)
-    c.setdefault("eq", None)
+    for k, v in MX.channel_settings({}, ch).items():
+        c.setdefault(k, v)
     return c
+
+
+def preset_text(config: dict, ch: str) -> tuple[str | None, bool]:
+    """(preset name, changed since it was picked)."""
+    c = channel(config, ch)
+    name = c.get("preset") or "Flat"
+    presets = MX.all_presets(mixer_settings(config), ch)
+    if name not in presets:
+        return None, True
+    return name, MX.bands(c.get("eq")) != MX.bands(presets[name])
+
+
+def fill_presets(combo: QComboBox, config: dict, ch: str):
+    name, changed = preset_text(config, ch)
+    combo.blockSignals(True)
+    combo.clear()
+    if name is None or changed:
+        combo.addItem(f"{name} (changed)" if name else "Custom", None)
+    for n in MX.all_presets(mixer_settings(config), ch):
+        combo.addItem(n, n)
+    combo.setCurrentIndex(0 if (name is None or changed) else combo.findData(name))
+    combo.blockSignals(False)
+
+
+def use_preset(config: dict, ch: str, name: str):
+    c = channel(config, ch)
+    c["preset"] = name
+    c["eq"] = copy.deepcopy(MX.all_presets(mixer_settings(config), ch)[name])
+
+
+# ====================================================================== mixer tab
 
 
 class AppList(QListWidget):
@@ -98,134 +137,413 @@ class AppList(QListWidget):
 
 
 class Strip(QWidget):
-    """One channel: volume, mute, EQ button and (outputs) the apps in it."""
+    """One channel on the Mixer tab: device, preset, volume, mute and (outputs) apps."""
 
     def __init__(self, ch: str):
         super().__init__()
         self.ch = ch
         self.setObjectName("panel")
-        self.setMinimumWidth(190)
-        l = QVBoxLayout(self); l.setContentsMargins(16, 16, 16, 16); l.setSpacing(10)
-        name = _label(LABELS[ch], "h1"); name.setStyleSheet(f"font-size:18px; color:{COLORS[ch]};")
-        l.addWidget(name)
-        self.hint = _label(HINTS.get(ch, "Your microphone, as apps hear it"), "muted")
-        self.hint.setWordWrap(True); self.hint.setMinimumHeight(34)
-        l.addWidget(self.hint)
-        row = QHBoxLayout(); row.setSpacing(14)
-        self.slider = QSlider(Qt.Vertical); self.slider.setRange(0, 100); self.slider.setFixedHeight(170)
+        self.setMinimumWidth(170)
+        l = QVBoxLayout(self); l.setContentsMargins(14, 14, 14, 14); l.setSpacing(8)
+        self.title = QPushButton(LABELS[ch]); self.title.setObjectName("flat")
+        self.title.setStyleSheet(f"font-size:17px; font-weight:700; letter-spacing:2px; color:{COLORS[ch]};"
+                                 "padding:2px 0;")
+        if ch == "master":
+            self.title.setEnabled(False)
+        else:
+            self.title.setToolTip(f"Open the {LABELS[ch].title()} tab: equalizer and more")
+            self.title.setCursor(Qt.PointingHandCursor)
+        l.addWidget(self.title)
+        hint = _label(HINTS[ch], "muted"); hint.setWordWrap(True)
+        l.addWidget(hint)
+        self.device = QComboBox(); self.device.setMinimumWidth(10)
+        self.device.setToolTip("Output for every channel" if ch == "master" else
+                               "Input device" if ch == "mic" else "Output device of this channel")
+        l.addWidget(self.device)
+        self.preset = QComboBox(); self.preset.setMinimumWidth(10); self.preset.setToolTip("Equalizer preset")
+        l.addWidget(self.preset)
+        self.preset.setVisible(ch != "master")
+        row = QHBoxLayout(); row.setSpacing(12)
+        self.slider = QSlider(Qt.Vertical); self.slider.setRange(0, 100); self.slider.setFixedHeight(150)
         self.slider.setStyleSheet(f"QSlider::sub-page:vertical {{ background: {LINE}; }}"
                                   f"QSlider::add-page:vertical {{ background: {COLORS[ch]}; border-radius: 2px; }}")
         side = QVBoxLayout(); side.setSpacing(8)
-        self.value = _label("100%", "big"); self.value.setStyleSheet("font-size:30px;")
-        self.dial = _label("", "muted")
+        self.value = _label("100%", "big"); self.value.setStyleSheet("font-size:28px;")
+        self.note = _label("", "muted"); self.note.setWordWrap(True)
         self.mute = QPushButton("MUTE"); self.mute.setCheckable(True)
-        self.eq = QPushButton("EQ"); self.eq.setCheckable(True)
-        self.eq.setToolTip("Equalizer for this channel")
-        side.addWidget(self.value); side.addWidget(self.dial); side.addStretch(1)
-        side.addWidget(self.mute); side.addWidget(self.eq)
+        side.addWidget(self.value); side.addWidget(self.note); side.addStretch(1); side.addWidget(self.mute)
         row.addWidget(self.slider); row.addLayout(side, 1)
         l.addLayout(row)
         if ch in OUTPUTS:
             l.addWidget(_label("APPS", "h2"))
             self.apps = AppList(ch)
-            self.apps.setMinimumHeight(150)
+            self.apps.setMinimumHeight(90)
             l.addWidget(self.apps, 1)
         else:
             self.apps = None
-            l.addWidget(_label("DEVICE", "h2"))
-            self.device = _label("", "muted"); self.device.setWordWrap(True)
-            l.addWidget(self.device)
-            note = _label("Apps that record from \u201cMic (Gearshift)\u201d hear it with this volume and EQ. "
-                          "It is the default input while the mixer is on.", "muted")
-            note.setWordWrap(True)
-            l.addWidget(note)
             l.addStretch(1)
 
-    def show_volume(self, c: dict, dial: int | None):
+    def show_volume(self, c: dict):
         self.slider.blockSignals(True); self.slider.setValue(int(c["volume"])); self.slider.blockSignals(False)
         self.value.setText(f"{int(c['volume'])}%")
         self.mute.blockSignals(True); self.mute.setChecked(bool(c["mute"])); self.mute.blockSignals(False)
-        self.value.setStyleSheet(f"font-size:30px; color:{MUTED if c['mute'] else TEXT};")
-        self.eq.setText("EQ \u2022" if c.get("eq") is not None else "EQ")
-        self.dial.setText(f"ChatMix dial {dial}%" if dial is not None else "")
+        self.value.setStyleSheet(f"font-size:28px; color:{MUTED if c['mute'] else TEXT};")
 
 
-class EqPanel(QWidget):
-    """The equalizer of the channel whose EQ button is down."""
-    changed = Signal()
+class ChatMixBar(QWidget):
+    """Game <-> Chat balance. The Arctis Nova Pro's dial moves it too."""
+    moved = Signal(int)
 
     def __init__(self):
         super().__init__()
-        from .pages import EQ_PRESETS, hz_label
-        self.presets = EQ_PRESETS
         self.setObjectName("panel")
-        l = QVBoxLayout(self); l.setContentsMargins(20, 14, 20, 14); l.setSpacing(8)
-        top = QHBoxLayout()
-        self.title = _label("", "h2")
-        self.on = QCheckBox("Use the equalizer")
-        self.preset = QComboBox(); self.preset.addItem("Preset…", None)
-        for name in EQ_PRESETS:
-            self.preset.addItem(name, name)
-        top.addWidget(self.title); top.addSpacing(20); top.addWidget(self.on); top.addWidget(self.preset); top.addStretch(1)
-        l.addLayout(top)
-        bands = QHBoxLayout(); bands.setSpacing(18)
-        self.sliders = []
-        for hz in BANDS:
-            sl = QSlider(Qt.Vertical); sl.setRange(-DB, DB); sl.setFixedHeight(120)
-            val = _label("0 dB", "muted"); val.setAlignment(Qt.AlignCenter)
-            name = _label(hz_label(hz), "h2"); name.setAlignment(Qt.AlignCenter)
-            col = QVBoxLayout(); col.setSpacing(4)
-            col.addWidget(val); col.addWidget(sl, 0, Qt.AlignHCenter); col.addWidget(name)
-            bands.addLayout(col)
-            sl.valueChanged.connect(lambda v, lab=val: lab.setText(f"{v:+d} dB" if v else "0 dB"))
-            sl.valueChanged.connect(self._moved)
-            self.sliders.append(sl)
+        l = QHBoxLayout(self); l.setContentsMargins(18, 10, 18, 10); l.setSpacing(14)
+        l.addWidget(_label("CHATMIX", "h2"))
+        g = _label("GAME", "h2"); g.setStyleSheet(f"color:{COLORS['game']};")
+        c = _label("CHAT", "h2"); c.setStyleSheet(f"color:{COLORS['chat']};")
+        self.slider = QSlider(Qt.Horizontal); self.slider.setRange(-100, 100); self.slider.setMinimumWidth(320)
+        self.slider.setStyleSheet(f"QSlider::sub-page:horizontal {{ background: {COLORS['game']}; }}"
+                                  f"QSlider::add-page:horizontal {{ background: {COLORS['chat']}; }}")
+        self.slider.valueChanged.connect(self.moved)
+        self.value = _label("", "muted"); self.value.setMinimumWidth(170)
+        self.reset = QPushButton("CENTER"); self.reset.clicked.connect(lambda: self.slider.setValue(0))
+        l.addWidget(g); l.addWidget(self.slider, 1); l.addWidget(c); l.addWidget(self.value); l.addWidget(self.reset)
+
+    def set_position(self, pos: int, dial: bool):
+        self.slider.blockSignals(True); self.slider.setValue(pos); self.slider.blockSignals(False)
+        game, chat = MX.chatmix_split(pos)
+        self.value.setText(f"Game {game}% \u00b7 Chat {chat}%" + ("  (dial)" if dial else ""))
+        self.slider.setEnabled(not dial)
+        self.reset.setEnabled(not dial)
+        self.slider.setToolTip("Set by the ChatMix dial on the base station" if dial else
+                               "Turns Game down towards Chat, or Chat down towards Game")
+
+
+class MixerTab(QWidget):
+    open_channel = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        l = QVBoxLayout(self); l.setContentsMargins(0, 0, 0, 0); l.setSpacing(12)
+        row = QHBoxLayout(); row.setSpacing(10)
+        self.strips: dict[str, Strip] = {}
+        for ch in ("master",) + MX.CHANNELS:
+            s = Strip(ch)
+            row.addWidget(s, 1)
+            self.strips[ch] = s
+            if ch != "master":
+                s.title.clicked.connect(lambda _=False, c=ch: self.open_channel.emit(c))
+        l.addLayout(row, 1)
+        self.chatmix = ChatMixBar()
+        l.addWidget(self.chatmix)
+        self.other_box = QWidget()
+        ol = QHBoxLayout(self.other_box); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(12)
+        ol.addWidget(_label("PLAYING ELSEWHERE", "h2"))
+        self.other = AppList(None); self.other.setFlow(QListWidget.LeftToRight); self.other.setFixedHeight(44)
+        ol.addWidget(self.other, 1)
+        self.other_box.setToolTip("Apps that picked an output themselves. Drag one onto a channel to bring it in.")
+        l.addWidget(self.other_box)
+
+
+# ====================================================================== channel tabs
+
+
+class EqGraph(QWidget):
+    """The EQ curve with a handle per band: drag to change frequency and gain, scroll to
+    change the width (Q), click to pick a band."""
+    changed = Signal()
+    selected = Signal(int)
+    LO, HI, TOP = 20.0, 20000.0, 15.0
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(240)
+        self.bands = MX.flat_bands()
+        self.color = QColor(ACCENT)
+        self.sel = 0
+        self._drag = None
+
+    def _area(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(44, 14, -14, -26)
+
+    def x_of(self, f):
+        a = self._area()
+        return a.left() + a.width() * math.log10(f / self.LO) / math.log10(self.HI / self.LO)
+
+    def f_of(self, x):
+        a = self._area()
+        t = min(1.0, max(0.0, (x - a.left()) / a.width()))
+        return self.LO * (self.HI / self.LO) ** t
+
+    def y_of(self, db):
+        a = self._area()
+        return a.center().y() - a.height() / 2 * max(-1.0, min(1.0, db / self.TOP))
+
+    def db_of(self, y):
+        a = self._area()
+        return (a.center().y() - y) / (a.height() / 2) * self.TOP
+
+    def handle(self, i) -> QPointF:
+        b = self.bands[i]
+        has_gain = b["type"] in ("peaking", "lowshelf", "highshelf")
+        return QPointF(self.x_of(b["freq"]), self.y_of(b["gain"] if has_gain else 0.0))
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        a = self._area()
+        p.fillRect(self.rect(), QColor(PANEL_2))
+        small = QFont(); small.setPointSize(8); p.setFont(small)
+        for f in (20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000):
+            x = self.x_of(f)
+            p.setPen(QPen(QColor(LINE), 1))
+            p.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()))
+            p.setPen(QColor(MUTED))
+            p.drawText(QRectF(x - 20, a.bottom() + 4, 40, 16), Qt.AlignCenter,
+                       f"{f // 1000}k" if f >= 1000 else str(f))
+        for db in (-12, -6, 0, 6, 12):
+            y = self.y_of(db)
+            p.setPen(QPen(QColor(LINE), 1.5 if db == 0 else 1))
+            p.drawLine(QPointF(a.left(), y), QPointF(a.right(), y))
+            p.setPen(QColor(MUTED))
+            p.drawText(QRectF(0, y - 8, 38, 16), Qt.AlignRight | Qt.AlignVCenter, f"{db:+d}" if db else "0")
+        n = 240
+        freqs = [self.LO * (self.HI / self.LO) ** (i / (n - 1)) for i in range(n)]
+        path = QPainterPath()
+        for i, (f, db) in enumerate(zip(freqs, MX.response(self.bands, freqs))):
+            pt = QPointF(self.x_of(f), self.y_of(db))
+            if i == 0:
+                path.moveTo(pt)
+            else:
+                path.lineTo(pt)
+        fill = QPainterPath(path)
+        fill.lineTo(QPointF(a.right(), self.y_of(0))); fill.lineTo(QPointF(a.left(), self.y_of(0)))
+        c = QColor(self.color); c.setAlpha(40)
+        p.fillPath(fill, c)
+        p.setPen(QPen(self.color, 2.2)); p.drawPath(path)
+        for i, b in enumerate(self.bands):
+            pt = self.handle(i)
+            on = b.get("on", True)
+            r = 10 if i == self.sel else 8
+            p.setPen(QPen(QColor(TEXT) if i == self.sel else self.color, 2))
+            p.setBrush(QColor(self.color) if on and i == self.sel else QColor(PANEL_2))
+            p.drawEllipse(pt, r, r)
+            p.setPen(QColor("#001018") if on and i == self.sel else QColor(TEXT if on else MUTED))
+            p.drawText(QRectF(pt.x() - r, pt.y() - r, 2 * r, 2 * r), Qt.AlignCenter, str(i + 1))
+
+    def _hit(self, pos) -> int | None:
+        best = None
+        for i in range(len(self.bands)):
+            d = (self.handle(i) - QPointF(pos)).manhattanLength()
+            if d < 18 and (best is None or d < best[0]):
+                best = (d, i)
+        return best[1] if best else None
+
+    def mousePressEvent(self, e):
+        i = self._hit(e.position())
+        if i is not None:
+            self.sel = i
+            self._drag = i
+            self.selected.emit(i)
+            self.update()
+
+    def mouseMoveEvent(self, e):
+        if self._drag is None:
+            return
+        b = self.bands[self._drag]
+        b["freq"] = float(round(max(MX.FREQ_MIN, min(MX.FREQ_MAX, self.f_of(e.position().x())))))
+        if b["type"] in ("peaking", "lowshelf", "highshelf"):
+            b["gain"] = round(max(-MX.DB, min(MX.DB, self.db_of(e.position().y()))) * 2) / 2
+        self.update()
+        self.changed.emit()
+
+    def mouseReleaseEvent(self, _):
+        self._drag = None
+
+    def wheelEvent(self, e):
+        i = self._hit(e.position())
+        i = self.sel if i is None else i
+        b = self.bands[i]
+        step = 1.1 if e.angleDelta().y() > 0 else 1 / 1.1
+        b["q"] = round(max(MX.Q_MIN, min(MX.Q_MAX, b["q"] * step)), 2)
+        self.sel = i
+        self.selected.emit(i)
+        self.update()
+        self.changed.emit()
+
+
+class ChannelTab(QWidget):
+    """Equalizer, presets and virtual surround of one channel."""
+
+    def __init__(self, page, ch: str):
+        super().__init__()
+        self.page, self.ch = page, ch
+        self._loading = False
+        l = QVBoxLayout(self); l.setContentsMargins(0, 0, 0, 0); l.setSpacing(12)
+        head = QHBoxLayout(); head.setSpacing(10)
+        head.addWidget(_label("PRESET", "h2"))
+        self.preset = QComboBox(); self.preset.setMinimumWidth(220)
+        self.preset.activated.connect(self._pick)
+        head.addWidget(self.preset)
+        self.save = QPushButton("SAVE AS…"); self.save.clicked.connect(self._save_as)
+        self.revert = QPushButton("UNDO CHANGES"); self.revert.clicked.connect(self._revert)
+        self.delete = QPushButton("DELETE"); self.delete.clicked.connect(self._delete)
+        for b in (self.save, self.revert, self.delete):
+            head.addWidget(b)
+        head.addStretch(1)
+        l.addLayout(head)
+
+        box = QWidget(); box.setObjectName("panel")
+        bl = QVBoxLayout(box); bl.setContentsMargins(18, 14, 18, 14); bl.setSpacing(10)
+        bl.addWidget(_label("EQUALIZER", "h2"))
+        self.graph = EqGraph(); self.graph.color = QColor(COLORS[ch])
+        self.graph.changed.connect(self._graph_changed)
+        self.graph.selected.connect(self._select)
+        bl.addWidget(self.graph, 1)
+        bands = QHBoxLayout(); bands.setSpacing(6)
+        self.band_btns = QButtonGroup(self)
+        for i in range(len(MX.BANDS)):
+            b = QPushButton(str(i + 1)); b.setCheckable(True); b.setFixedWidth(40)
+            b.clicked.connect(lambda _=False, i=i: self._select(i))
+            self.band_btns.addButton(b, i); bands.addWidget(b)
+        bands.addSpacing(18)
+        self.on = QCheckBox("On"); self.on.toggled.connect(self._edit)
+        self.type = QComboBox()
+        for k, v in TYPE_NAMES.items():
+            self.type.addItem(v, k)
+        self.type.currentIndexChanged.connect(self._edit)
+        self.freq = QDoubleSpinBox(); self.freq.setRange(MX.FREQ_MIN, MX.FREQ_MAX); self.freq.setDecimals(0)
+        self.freq.setSuffix(" Hz"); self.freq.setMinimumWidth(110); self.freq.valueChanged.connect(self._edit)
+        self.gain = QDoubleSpinBox(); self.gain.setRange(-MX.DB, MX.DB); self.gain.setSingleStep(0.5)
+        self.gain.setSuffix(" dB"); self.gain.valueChanged.connect(self._edit)
+        self.q = QDoubleSpinBox(); self.q.setRange(MX.Q_MIN, MX.Q_MAX); self.q.setSingleStep(0.1)
+        self.q.setPrefix("Q "); self.q.valueChanged.connect(self._edit)
+        for w in (self.on, self.type, self.freq, self.gain, self.q):
+            bands.addWidget(w)
         bands.addStretch(1)
-        l.addLayout(bands)
-        self.c = None
-        self._loading = False
-        self.on.toggled.connect(self._toggled)
-        self.preset.activated.connect(self._preset)
+        bl.addLayout(bands)
+        bl.addWidget(_label("Drag a point to change its frequency and gain; scroll on it to make it wider or "
+                            "narrower.", "muted"))
+        l.addWidget(box, 1)
 
-    def load(self, ch: str, c: dict):
-        self.c = c
-        self.title.setText(f"EQUALIZER \u00b7 {LABELS[ch]}")
-        self.title.setStyleSheet(f"color:{COLORS[ch]};")
+        self.spatial_box = QWidget(); self.spatial_box.setObjectName("panel")
+        sl = QVBoxLayout(self.spatial_box); sl.setContentsMargins(18, 14, 18, 14); sl.setSpacing(6)
+        sl.addWidget(_label("SPATIAL AUDIO", "h2"))
+        self.spatial = QCheckBox("Virtual surround (7.1 for headphones)")
+        self.spatial.toggled.connect(self._spatial)
+        sl.addWidget(self.spatial)
+        note = _label(f"\u201c{LABELS[ch].title()} (Gearshift)\u201d becomes a 7.1 output, so games can play "
+                      "surround into it, and Gearshift mixes the speakers down for headphones: each one reaches "
+                      "the far ear a little later and duller, the rear ones duller still. Turning it on or off "
+                      "restarts this channel for a moment.", "muted")
+        note.setWordWrap(True)
+        sl.addWidget(note)
+        l.addWidget(self.spatial_box)
+        self.spatial_box.setVisible(ch in OUTPUTS)
+
+    @property
+    def c(self) -> dict:
+        return channel(self.page.store.config, self.ch)
+
+    def load(self):
         self._loading = True
-        self.on.setChecked(c.get("eq") is not None)
-        self._show(c.get("eq"))
+        cfg = self.page.store.config
+        fill_presets(self.preset, cfg, self.ch)
+        name, changed = preset_text(cfg, self.ch)
+        self.revert.setEnabled(bool(name) and changed)
+        self.delete.setEnabled(bool(name) and name not in MX.PRESETS[MX.preset_kind(self.ch)])
+        self.graph.bands = MX.bands(self.c.get("eq"))
+        self.graph.update()
+        self.spatial.setChecked(bool(self.c.get("spatial")))
         self._loading = False
+        self._select(self.graph.sel)
 
-    def _show(self, gains):
+    def _select(self, i):
+        self.graph.sel = i
+        self.graph.update()
+        self.band_btns.button(i).setChecked(True)
+        b = self.graph.bands[i]
         was, self._loading = self._loading, True
-        g = list(gains or [])
-        for i, sl in enumerate(self.sliders):
-            sl.setValue(int(g[i]) if i < len(g) else 0)
-            sl.setEnabled(gains is not None)
-        self.preset.setEnabled(gains is not None)
+        self.on.setChecked(b.get("on", True))
+        self.type.setCurrentIndex(self.type.findData(b["type"]))
+        self.freq.setValue(b["freq"]); self.gain.setValue(b["gain"]); self.q.setValue(b["q"])
+        self.gain.setEnabled(b["type"] in ("peaking", "lowshelf", "highshelf"))
         self._loading = was
 
-    def _toggled(self, on):
-        if self._loading or self.c is None:
-            return
-        self.c["eq"] = [sl.value() for sl in self.sliders] if on else None
-        self._show(self.c["eq"])
-        self.changed.emit()
+    def _store(self):
+        """Save soon, without redrawing every page for each step of a drag."""
+        self.c["eq"] = copy.deepcopy(self.graph.bands)
+        cfg = self.page.store.config
+        name, changed = preset_text(cfg, self.ch)
+        self.revert.setEnabled(bool(name) and changed)
+        fill_presets(self.preset, cfg, self.ch)
+        fill_presets(self.page.mixer.strips[self.ch].preset, cfg, self.ch)
+        self.page.store.save_later()
 
-    def _preset(self, _i):
+    def _graph_changed(self):
+        self._select(self.graph.sel)
+        self._store()
+
+    def _edit(self, *_):
+        if self._loading:
+            return
+        b = self.graph.bands[self.graph.sel]
+        b.update({"on": self.on.isChecked(), "type": self.type.currentData(), "freq": self.freq.value(),
+                  "gain": self.gain.value(), "q": self.q.value()})
+        self.gain.setEnabled(b["type"] in ("peaking", "lowshelf", "highshelf"))
+        self.graph.update()
+        self._store()
+
+    def _pick(self, _i):
         name = self.preset.currentData()
-        if not name or self.c is None:
-            return
-        self.c["eq"] = [max(-DB, min(DB, self.presets[name](hz))) for hz in BANDS]
-        self._show(self.c["eq"])
-        self.preset.setCurrentIndex(0)
-        self.changed.emit()
+        if name:
+            use_preset(self.page.store.config, self.ch, name)
+            self.page.store.commit()
 
-    def _moved(self, _v):
-        if self._loading or self.c is None or self.c.get("eq") is None:
+    def _revert(self):
+        name, _ = preset_text(self.page.store.config, self.ch)
+        if name:
+            use_preset(self.page.store.config, self.ch, name)
+            self.page.store.commit()
+
+    def _save_as(self):
+        name, ok = QInputDialog.getText(self, "Save preset", "Name of the preset:")
+        self.save_preset(name if ok else "")
+
+    def save_preset(self, name: str) -> bool:
+        name = (name or "").strip()
+        if not name:
+            return False
+        if name in MX.PRESETS[MX.preset_kind(self.ch)]:
+            QMessageBox.information(self, "Save preset", "That's the name of a built-in preset: pick another one.")
+            return False
+        MX.save_preset(mixer_settings(self.page.store.config), name, self.ch, self.graph.bands)
+        self.c["preset"] = name
+        self.page.store.commit()
+        return True
+
+    def _delete(self):
+        name, _ = preset_text(self.page.store.config, self.ch)
+        if not name or QMessageBox.question(self, "Delete preset", f"Delete the preset \u201c{name}\u201d?") \
+                != QMessageBox.Yes:
             return
-        self.c["eq"] = [sl.value() for sl in self.sliders]
-        self.changed.emit()
+        self.delete_preset(name)
+
+    def delete_preset(self, name: str):
+        m = mixer_settings(self.page.store.config)
+        m["presets"].pop(name, None)
+        for c in m["channels"].values():
+            if c.get("preset") == name:
+                c["preset"] = None
+        self.page.store.commit()
+
+    def _spatial(self, on):
+        if self._loading:
+            return
+        self.c["spatial"] = bool(on)
+        self.page.store.commit()
+
+
+# ====================================================================== the page
 
 
 class MixerPage(QWidget):
@@ -234,58 +552,59 @@ class MixerPage(QWidget):
         self.store = store
         self.st: dict = {}
         self._sig = None
-        self._eq_ch = None
-        l = QVBoxLayout(self); l.setContentsMargins(40, 24, 40, 24); l.setSpacing(14)
+        l = QVBoxLayout(self); l.setContentsMargins(36, 18, 36, 18); l.setSpacing(12)
 
-        head = QHBoxLayout(); head.setSpacing(16)
-        head.addWidget(_label("MIXER", "h1"))
+        head = QHBoxLayout(); head.setSpacing(4)
+        self.tabs = QButtonGroup(self)
+        self.tab_btns = {}
+        for i, key in enumerate(TABS):
+            b = QPushButton(LABELS[key]); b.setCheckable(True); b.setObjectName("flat")
+            b.setStyleSheet(f"QPushButton {{ font-size:14px; font-weight:700; letter-spacing:2px; padding:8px 16px;"
+                            f" border-bottom: 2px solid transparent; }}"
+                            f"QPushButton:checked {{ color:{COLORS[key]}; border-bottom: 2px solid {COLORS[key]}; }}")
+            b.clicked.connect(lambda _=False, k=key: self.show_tab(k))
+            self.tabs.addButton(b, i); head.addWidget(b)
+            self.tab_btns[key] = b
+        head.addStretch(1)
         self.enabled = QCheckBox("Use the mixer"); self.enabled.toggled.connect(self._enable)
         head.addWidget(self.enabled)
-        head.addStretch(1)
-        head.addWidget(_label("OUTPUT", "h2"))
-        self.output = QComboBox(); self.output.setMinimumWidth(240); self.output.activated.connect(self._device)
-        head.addWidget(self.output)
-        head.addSpacing(10)
-        head.addWidget(_label("MICROPHONE", "h2"))
-        self.mic = QComboBox(); self.mic.setMinimumWidth(240); self.mic.activated.connect(self._device)
-        head.addWidget(self.mic)
         l.addLayout(head)
         self.note = _label("", "muted"); self.note.setWordWrap(True)
         l.addWidget(self.note)
 
-        strips = QHBoxLayout(); strips.setSpacing(12)
-        self.strips: dict[str, Strip] = {}
-        for ch in OUTPUTS + ("mic",):
-            s = Strip(ch)
+        self.stack = QStackedWidget()
+        self.mixer = MixerTab()
+        self.mixer.open_channel.connect(self.show_tab)
+        self.channels = {ch: ChannelTab(self, ch) for ch in MX.CHANNELS}
+        self.stack.addWidget(self.mixer)
+        for t in self.channels.values():
+            self.stack.addWidget(t)
+        l.addWidget(self.stack, 1)
+
+        for ch, s in self.mixer.strips.items():
             s.slider.valueChanged.connect(lambda v, c=ch: self._volume(c, v))
             s.mute.toggled.connect(lambda on, c=ch: self._mute(c, on))
-            s.eq.clicked.connect(lambda _=False, c=ch: self._eq_open(c))
+            s.device.activated.connect(lambda _i, c=ch: self._device(c))
+            s.preset.activated.connect(lambda _i, c=ch: self._preset(c))
             if s.apps:
                 s.apps.dropped.connect(self.move)
                 s.apps.menu_wanted.connect(self._app_menu)
-            strips.addWidget(s, 1)
-            self.strips[ch] = s
-        self.strip_box = QWidget(); self.strip_box.setLayout(strips)
-        l.addWidget(self.strip_box, 1)
-
-        self.eq_panel = EqPanel(); self.eq_panel.hide()
-        self.eq_panel.changed.connect(self._eq_changed)
-        l.addWidget(self.eq_panel)
-
-        self.other_box = QWidget()
-        ol = QHBoxLayout(self.other_box); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(12)
-        ol.addWidget(_label("PLAYING ELSEWHERE", "h2"))
-        self.other = AppList(None); self.other.setFlow(QListWidget.LeftToRight); self.other.setFixedHeight(44)
-        self.other.menu_wanted.connect(self._app_menu)
-        ol.addWidget(self.other, 1)
-        l.addWidget(self.other_box)
-        self.other_box.setToolTip("Apps that picked an output themselves. Drag one onto a channel to bring it in.")
+        self.mixer.other.menu_wanted.connect(self._app_menu)
+        self.mixer.chatmix.moved.connect(self._chatmix)
 
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self.refresh)
         store.config_changed.connect(self.load)
+        self.show_tab("mixer")
 
     # ------------------------------------------------------------------ lifecycle
+    def show_tab(self, key):
+        self.tab_btns[key].setChecked(True)
+        self.note.setVisible(key == "mixer" or not self.m["enabled"])
+        self.stack.setCurrentWidget(self.mixer if key == "mixer" else self.channels[key])
+        if key != "mixer":
+            self.channels[key].load()
+
     def showEvent(self, ev):
         super().showEvent(ev)
         self.load()
@@ -309,53 +628,66 @@ class MixerPage(QWidget):
     def load(self):
         m = self.m
         self.enabled.blockSignals(True); self.enabled.setChecked(bool(m["enabled"])); self.enabled.blockSignals(False)
-        dial = (self.st or {}).get("dial") or {}
-        for ch, s in self.strips.items():
-            s.show_volume(channel(self.store.config, ch), dial.get(ch) if ch in ("game", "chat") else None)
-        if self._eq_ch:
-            self.eq_panel.load(self._eq_ch, channel(self.store.config, self._eq_ch))
+        for ch, s in self.mixer.strips.items():
+            s.show_volume(channel(self.store.config, ch))
+            if ch != "master":
+                fill_presets(s.preset, self.store.config, ch)
+        cur = self.stack.currentWidget()
+        if isinstance(cur, ChannelTab):
+            cur.load()
         self._show_status(force=True)
 
     # ------------------------------------------------------------------ status
-    def _fill(self, combo: QComboBox, devs: list, chosen, used):
-        names = {d["name"]: d["description"] for d in devs}
-        default_text = "Default"
-        if used and not chosen and used in names:
-            default_text = f"Default ({names[used]})"
-        items = [(default_text, None)] + [(d["description"], d["name"]) for d in devs]
-        if chosen and chosen not in names:
-            items.append((f"{chosen} (not connected)", chosen))
+    @staticmethod
+    def _fill(combo: QComboBox, items: list):
         if [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())] != items:
             combo.blockSignals(True)
             combo.clear()
             for text, data in items:
                 combo.addItem(text, data)
             combo.blockSignals(False)
+
+    def _devices(self, ch: str):
+        st, m = self.st or {}, self.m
+        mic = ch == "mic"
+        devs = st.get("inputs" if mic else "outputs") or []
+        names = {d["name"]: d["description"] for d in devs}
+        chosen = m.get("output") if ch == "master" else channel(self.store.config, ch).get("device")
+        used = (st.get("devices") or {}).get("game" if ch == "master" else ch)
+        if ch == "master" or mic:
+            first = "Default input" if mic else "Default output"
+            if used and not chosen and used in names:
+                first += f" ({names[used]})"
+        else:
+            master = m.get("output")
+            first = "Same as Master" + (f" ({names.get(master, master)})" if master else "")
+        items = [(first, None)] + [(d["description"], d["name"]) for d in devs]
+        if chosen and chosen not in names:
+            items.append((f"{chosen} (not connected)", chosen))
+        combo = self.mixer.strips[ch].device
+        self._fill(combo, items)
         combo.setCurrentIndex(max(0, combo.findData(chosen)) if chosen else 0)
 
     def _show_status(self, force=False):
         st, m = self.st or {}, self.m
         avail = st.get("available", True)
-        self._fill(self.output, st.get("outputs") or [], m.get("output"), st.get("output"))
-        self._fill(self.mic, st.get("inputs") or [], m.get("mic"), st.get("mic"))
+        for ch in self.mixer.strips:
+            self._devices(ch)
         on = bool(m["enabled"]) and avail
         self.enabled.setEnabled(avail)
         if not avail:
             self.note.setText("The mixer needs PipeWire (pipewire, pw-dump, pw-cli and pw-metadata).")
         elif not m["enabled"]:
             self.note.setText("Switch the mixer on to get Game, Chat, Media and Aux outputs and a Mic input, each "
-                              "with its own volume and equalizer. Works with any headset or speakers.")
+                              "with its own device, volume and equalizer. Works with any headset or speakers.")
         else:
-            self.note.setText("Drag apps between channels; Gearshift remembers where each app goes. "
-                              "Right-click an app for more. Apps you haven't sorted play in Game.")
-        self.strip_box.setEnabled(on)
-        self.eq_panel.setEnabled(on)
-        dial = st.get("dial") or {}
-        for ch in ("game", "chat"):
-            self.strips[ch].dial.setText(f"ChatMix dial {dial[ch]}%" if ch in dial else "")
-        mic = self.mic.currentText() if m.get("mic") else (st.get("mic") or "")
-        names = {d["name"]: d["description"] for d in st.get("inputs") or []}
-        self.strips["mic"].device.setText(names.get(st.get("mic"), mic) or "-")
+            self.note.setText("Drag apps between channels; Gearshift remembers where each app goes. Apps you "
+                              "haven't sorted play in Game. Click a channel's name for its equalizer.")
+        self.stack.setEnabled(on)
+        dial = st.get("dial")
+        pos = MX.chatmix_pos(dial["game"], dial["chat"]) if dial else int(m.get("chatmix") or 0)
+        self.mixer.chatmix.set_position(pos, bool(dial))
+        self._chatmix_notes(pos)
         streams = st.get("streams") or []
         apps = m["apps"]
         sig = (tuple((s["app"], s["label"], s.get("channel"), s.get("device")) for s in streams),
@@ -367,7 +699,7 @@ class MixerPage(QWidget):
         for s in streams:
             playing.setdefault(s["app"], s)
         for ch in OUTPUTS:
-            lst = self.strips[ch].apps
+            lst = self.mixer.strips[ch].apps
             lst.clear()
             for app, s in playing.items():
                 if s.get("channel") == ch:
@@ -375,11 +707,17 @@ class MixerPage(QWidget):
             for app, want in sorted(apps.items()):
                 if want == ch and app not in playing:
                     self._add(lst, app, app, "", idle=True)
-        self.other.clear()
+        other = self.mixer.other
+        other.clear()
         for app, s in playing.items():
             if s.get("channel") is None:
-                self._add(self.other, app, f"{s['label']}  \u2192  {s.get('device') or '?'}", "")
-        self.other_box.setVisible(self.other.count() > 0)
+                self._add(other, app, f"{s['label']}  \u2192  {s.get('device') or '?'}", "")
+        self.mixer.other_box.setVisible(other.count() > 0)
+
+    def _chatmix_notes(self, pos):
+        g, c = MX.chatmix_split(pos)
+        self.mixer.strips["game"].note.setText(f"ChatMix {g}%" if g < 100 else "")
+        self.mixer.strips["chat"].note.setText(f"ChatMix {c}%" if c < 100 else "")
 
     @staticmethod
     def _add(lst: QListWidget, app: str, text: str, tip: str, idle=False):
@@ -392,41 +730,37 @@ class MixerPage(QWidget):
         lst.addItem(it)
 
     # ------------------------------------------------------------------ edits
-    def _commit(self):
-        self.store.commit()
-
     def _enable(self, on):
         self.m["enabled"] = bool(on)
-        self._commit()
+        self.store.commit()
 
-    def _device(self, _i):
-        self.m["output"] = self.output.currentData()
-        self.m["mic"] = self.mic.currentData()
-        self._commit()
+    def _device(self, ch):
+        value = self.mixer.strips[ch].device.currentData()
+        if ch == "master":
+            self.m["output"] = value
+        else:
+            channel(self.store.config, ch)["device"] = value
+        self.store.commit()
+
+    def _preset(self, ch):
+        name = self.mixer.strips[ch].preset.currentData()
+        if name:
+            use_preset(self.store.config, ch, name)
+            self.store.commit()
 
     def _volume(self, ch, v):
         channel(self.store.config, ch)["volume"] = int(v)
-        self.strips[ch].value.setText(f"{v}%")
+        self.mixer.strips[ch].value.setText(f"{v}%")
         self.store.save_later()          # live: no need to redraw the page for every step
 
     def _mute(self, ch, on):
         channel(self.store.config, ch)["mute"] = bool(on)
-        self._commit()
+        self.store.commit()
 
-    def _eq_open(self, ch):
-        if self._eq_ch == ch:
-            self._eq_ch = None
-        else:
-            self._eq_ch = ch
-            self.eq_panel.load(ch, channel(self.store.config, ch))
-        for c, s in self.strips.items():
-            s.eq.blockSignals(True); s.eq.setChecked(c == self._eq_ch); s.eq.blockSignals(False)
-        self.eq_panel.setVisible(self._eq_ch is not None)
-
-    def _eq_changed(self):
-        ch = self._eq_ch
-        if ch:
-            self.strips[ch].eq.setText("EQ \u2022" if channel(self.store.config, ch).get("eq") is not None else "EQ")
+    def _chatmix(self, pos):
+        self.m["chatmix"] = int(pos)
+        self.mixer.chatmix.set_position(int(pos), False)
+        self._chatmix_notes(int(pos))
         self.store.save_later()
 
     def move(self, app: str, ch: str | None):
@@ -439,7 +773,7 @@ class MixerPage(QWidget):
         for s in (self.st or {}).get("streams") or []:     # show it there right away
             if s["app"] == app:
                 s["channel"] = ch or "game"
-        self._commit()
+        self.store.commit()
 
     def _app_menu(self, app, pos):
         menu = QMenu(self)

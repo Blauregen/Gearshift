@@ -60,11 +60,16 @@ class DemoClient:
         self.config["profiles"]["Blender"] = {"apps": ["blender"], "devices": {}}
         self.config["macros"] = {"Quick build": {"mode": "once", "steps": [{"tap": "KEY_Q"}, {"delay": 30},
                                                                             {"tap": "KEY_E"}]}}
+        from ..mixer import PRESETS
+        voice = copy.deepcopy(PRESETS["output"]["Voice clarity"])
         self.config["mixer"].update({
-            "enabled": True,
-            "channels": {"chat": {"volume": 80, "mute": False, "eq": [-3, -3, -2, 0, 2, 3, 3, 1, 0, 0]},
-                         "media": {"volume": 55, "mute": False, "eq": None},
-                         "aux": {"volume": 70, "mute": True, "eq": None}},
+            "enabled": True, "chatmix": 0,
+            "channels": {"chat": {"volume": 80, "preset": "Voice clarity", "eq": voice},
+                         "game": {"preset": "Footsteps", "eq": copy.deepcopy(PRESETS["output"]["Footsteps"]),
+                                  "spatial": True},
+                         "media": {"volume": 55, "device": "alsa_output.pci-0000_0c_00.4.analog-stereo"},
+                         "aux": {"volume": 70, "mute": True},
+                         "mic": {"preset": "Clear voice", "eq": copy.deepcopy(PRESETS["mic"]["Clear voice"])}},
             "apps": {"discord": "chat", "firefox": "media", "spotify": "media", "obs": "aux"}})
         self.status = {"profile": "Desktop", "locked": None, "window": {"class": "kitty", "title": "zsh"},
                        "devices": [MOUSE, KEYBOARD, HEADSET, ARCTIS], "remap": True,
@@ -115,12 +120,17 @@ class DemoClient:
         if on:
             streams.append({"id": 120, "app": "steam", "label": "Steam", "media": "", "channel": None,
                             "device": "G733 Gaming Headset"})
-        return {"available": True, "running": on,
-                "output": "alsa_output.usb-Logitech_G733" if on else None,
-                "mic": "alsa_input.usb-Logitech_G733" if on else None,
-                "outputs": [{"name": "alsa_output.usb-Logitech_G733", "description": "G733 Gaming Headset"},
+        g733, speakers = "alsa_output.usb-Logitech_G733", "alsa_output.pci-0000_0c_00.4.analog-stereo"
+        devs = {}
+        if on:
+            for ch in ("game", "chat", "media", "aux", "mic"):
+                c = (m.get("channels") or {}).get(ch) or {}
+                devs[ch] = c.get("device") or (m.get("output") if ch != "mic" else None) or \
+                    ("alsa_input.usb-Logitech_G733" if ch == "mic" else g733)
+        return {"available": True, "running": on, "devices": devs,
+                "outputs": [{"name": g733, "description": "G733 Gaming Headset"},
                             {"name": "gearshift_eq_sn_0ab57330", "description": "G733 (Gearshift EQ)"},
-                            {"name": "alsa_output.pci-0000_0c_00.4.analog-stereo", "description": "Speakers"}],
+                            {"name": speakers, "description": "Speakers"}],
                 "inputs": [{"name": "alsa_input.usb-Logitech_G733", "description": "G733 Gaming Headset Mono"},
                            {"name": "alsa_input.pci-0000_0c_00.4.analog-stereo", "description": "Line In"}],
-                "streams": streams, "dial": {"game": 100, "chat": 64} if on else None}
+                "streams": streams, "dial": None}

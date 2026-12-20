@@ -30,26 +30,33 @@ def window(tmp_path, monkeypatch):
 
 
 def apps_in(page, ch):
-    lst = page.strips[ch].apps
+    lst = page.mixer.strips[ch].apps
     return [lst.item(i).data(Qt.UserRole) for i in range(lst.count())]
 
 
-def test_channels_and_apps(window):
+def test_mixer_tab(window):
     w, client = window
     p = w.mixer
     assert w.stack.currentWidget() is p and w.mixer_btn.isChecked()
+    assert p.stack.currentWidget() is p.mixer
+    assert list(p.mixer.strips) == ["master", "game", "chat", "media", "aux", "mic"]
     assert apps_in(p, "game") == ["cs2"] and apps_in(p, "chat") == ["discord"]
     assert apps_in(p, "media") == ["firefox", "spotify"] and apps_in(p, "aux") == ["obs"]   # obs isn't playing
-    assert p.other_box.isVisibleTo(p) and p.other.count() == 1
-    assert p.output.currentText() == "Default (G733 Gaming Headset)"
-    assert p.strips["chat"].dial.text() == "ChatMix dial 64%"
-    assert p.strips["aux"].mute.isChecked() and p.strips["chat"].eq.text() == "EQ \u2022"
+    assert p.mixer.other_box.isVisibleTo(p) and p.mixer.other.count() == 1
+    s = p.mixer.strips
+    assert s["master"].device.currentText() == "Default output (G733 Gaming Headset)"
+    assert s["game"].device.currentText() == "Same as Master" and s["media"].device.currentText() == "Speakers"
+    assert s["mic"].device.currentText().startswith("Default input")
+    assert s["mic"].device.findText("Line In") >= 0 and s["mic"].device.findText("Speakers") < 0
+    assert s["game"].preset.currentText() == "Footsteps" and s["mic"].preset.currentText() == "Clear voice"
+    assert s["mic"].preset.findText("Footsteps") < 0
+    assert not s["master"].preset.isVisibleTo(p) and s["aux"].mute.isChecked()
 
 
 def test_drop_sends_and_remembers(window):
     w, client = window
     p = w.mixer
-    lst = p.strips["aux"].apps
+    lst = p.mixer.strips["aux"].apps
     md = QMimeData(); md.setData(M.MIME, b"cs2")
     ev = QDropEvent(QPointF(5, 5), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
     lst.dropEvent(ev)
@@ -62,21 +69,60 @@ def test_drop_sends_and_remembers(window):
     assert "cs2" not in w.store.config["mixer"]["apps"]
 
 
-def test_volume_mute_eq_and_switch(window):
+def test_volume_device_preset_chatmix(window):
     w, client = window
     p = w.mixer
-    p.strips["media"].slider.setValue(30)
-    p.strips["game"].mute.setChecked(True)
+    s = p.mixer.strips
     m = w.store.config["mixer"]
+    s["media"].slider.setValue(30)
+    s["game"].mute.setChecked(True)
     assert m["channels"]["media"]["volume"] == 30 and m["channels"]["game"]["mute"] is True
-    p.strips["game"].eq.click()
-    assert p.eq_panel.isVisibleTo(p) and p.eq_panel.title.text().endswith("GAME")
-    p.eq_panel.on.setChecked(True)
-    p.eq_panel.sliders[0].setValue(5)
-    assert m["channels"]["game"]["eq"][0] == 5
-    p.strips["game"].eq.click()
-    assert not p.eq_panel.isVisibleTo(p)
-    p.output.setCurrentIndex(3); p.output.activated.emit(3)
-    assert m["output"] == "alsa_output.pci-0000_0c_00.4.analog-stereo"
+    i = s["chat"].device.findText("Speakers"); s["chat"].device.setCurrentIndex(i); s["chat"].device.activated.emit(i)
+    assert m["channels"]["chat"]["device"] == "alsa_output.pci-0000_0c_00.4.analog-stereo"
+    i = s["master"].device.findText("G733 (Gearshift EQ)"); s["master"].device.setCurrentIndex(i)
+    s["master"].device.activated.emit(i)
+    assert m["output"] == "gearshift_eq_sn_0ab57330"
+    i = s["aux"].preset.findText("Bass boost"); s["aux"].preset.setCurrentIndex(i); s["aux"].preset.activated.emit(i)
+    assert m["channels"]["aux"]["preset"] == "Bass boost" and m["channels"]["aux"]["eq"][0]["gain"] == 6
+    p.mixer.chatmix.slider.setValue(40)
+    assert m["chatmix"] == 40 and s["game"].note.text() == "ChatMix 60%"
     p.enabled.setChecked(False)
-    assert m["enabled"] is False and not p.strip_box.isEnabled()
+    assert m["enabled"] is False and not p.stack.isEnabled()
+
+
+def test_channel_tab_eq_presets_spatial(window):
+    w, client = window
+    p = w.mixer
+    s = p.mixer.strips
+    s["chat"].title.click()                         # a channel's name opens its tab
+    t = p.channels["chat"]
+    assert p.stack.currentWidget() is t and p.tab_btns["chat"].isChecked()
+    assert t.preset.currentText() == "Voice clarity" and not t.revert.isEnabled() and not t.delete.isEnabled()
+    t._select(5)
+    t.gain.setValue(4.5)
+    m = w.store.config["mixer"]
+    assert m["channels"]["chat"]["eq"][5]["gain"] == 4.5
+    assert t.preset.currentText() == "Voice clarity (changed)" and t.revert.isEnabled()
+    assert s["chat"].preset.currentText() == "Voice clarity (changed)"
+    t.type.setCurrentIndex(t.type.findData("notch"))
+    assert m["channels"]["chat"]["eq"][5]["type"] == "notch" and not t.gain.isEnabled()
+    assert t.save_preset("My chat")
+    assert m["presets"]["My chat"]["bands"][5]["type"] == "notch" and t.preset.currentText() == "My chat"
+    assert t.delete.isEnabled() and s["game"].preset.findText("My chat") >= 0
+    assert s["mic"].preset.findText("My chat") < 0
+    t.delete_preset("My chat")
+    assert "My chat" not in m["presets"]
+    t.revert.click() if t.revert.isEnabled() else None
+    # dragging a point on the curve
+    g = t.graph
+    g.resize(800, 300)
+    g.mousePressEvent(type("E", (), {"position": lambda self: g.handle(2)})())
+    g.mouseMoveEvent(type("E", (), {"position": lambda self: QPointF(g.x_of(150), g.y_of(6))})())
+    g.mouseReleaseEvent(None)
+    b = m["channels"]["chat"]["eq"][2]
+    assert abs(b["freq"] - 150) < 2 and b["gain"] == 6.0 and t.band_btns.checkedId() == 2
+    assert t.spatial_box.isVisibleTo(t) and not t.spatial.isChecked()
+    t.spatial.setChecked(True)
+    assert m["channels"]["chat"]["spatial"] is True
+    p.show_tab("mic")
+    assert not p.channels["mic"].spatial_box.isVisibleTo(p.channels["mic"])

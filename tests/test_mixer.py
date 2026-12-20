@@ -1,6 +1,8 @@
 """Mixer: Game/Chat/Media/Aux/Mic channels in PipeWire, apps remembered per channel."""
 import json
+import math
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -41,7 +43,8 @@ class FakePW:
         self.targets = {}            # stream id -> serial
         self.calls = []
         self.next_id = 50
-        self.proc = None
+        self.procs = {}              # channel -> Proc
+        self.configs = {}            # channel -> config file
 
     def add_stream(self, binary, name):
         self.next_id += 1
@@ -83,20 +86,35 @@ class FakePW:
 
     def popen(self, cmd, **kw):
         assert cmd[:2] == ["pipewire", "-c"]
-        self.config = open(cmd[2]).read()
-        for ch in MX.CHANNELS:
-            self.nodes[100 + MX.CHANNELS.index(ch)] = {
-                "node.name": MX.node_name(ch), "media.class": "Audio/Source" if ch == "mic" else "Audio/Sink"}
-        self.proc = Proc()
-        return self.proc
+        text = open(cmd[2]).read()
+        ch = re.search(r'node.name = "gearshift_mix_(\w+)"', text).group(1)
+        self.configs[ch] = text
+        self.nodes[100 + MX.CHANNELS.index(ch)] = {
+            "node.name": MX.node_name(ch), "media.class": "Audio/Source" if ch == "mic" else "Audio/Sink"}
+        self.procs[ch] = Proc()
+        return self.procs[ch]
 
     def gone(self):
         for i in [i for i in self.nodes if i >= 100]:
             del self.nodes[i]
 
     def set_params(self, channel):
+        """The values sent to a channel live, each set-param call's parts joined."""
         nid = self.by_name(MX.node_name(channel))
         return [c[4] for c in self.calls if c[0] == "pw-cli" and c[2] == str(nid)]
+
+    def control(self, channel, name):
+        """A control's latest value: sent live, else from the channel's config file."""
+        for part in reversed(self.set_params(channel)):
+            m = re.search(rf'"{re.escape(name)}" (\S+)', part)
+            if m:
+                return float(m.group(1))
+        conf = self.configs[channel]
+        if name.endswith(":Gain 1"):
+            node = name.split(":")[0]
+            return float(re.search(rf'name = {node} label = mixer control = {{ "Gain 1" = (\S+)', conf).group(1))
+        node, key = name.split(":")
+        return float(re.search(rf"name = {node} label = bq_raw .*? {key} = (\S+)", conf).group(1))
 
     def channel_of(self, sid):
         name = self.nodes[self.dest(sid)]["node.name"]
@@ -107,16 +125,49 @@ def mixer(pw):
     return MX.Mixer(run=pw.run, popen=pw.popen, which=lambda t: "/usr/bin/" + t)
 
 
-def test_config_has_every_channel():
-    state = {ch: (MX.clamp([3] * 10), 0.5) for ch in MX.CHANNELS}
-    conf = MX.config(HEADSET, MIC, state)
-    for ch in MX.OUTPUTS:
-        assert f'node.name = "gearshift_mix_{ch}"' in conf
-    assert conf.count("media.class = Audio/Sink") == 4 and conf.count("media.class = Audio/Source") == 1
-    assert conf.count(f'target.object = "{HEADSET}"') == 4 and conf.count(f'target.object = "{MIC}"') == 1
-    assert conf.count('"Gain 1" = 0.5') == 5 and conf.count('"Gain" = 3.0') == 50
-    assert MX.props_param([1] * 10, 0.25).endswith('"b9:Gain" 1.0 "vol:Gain 1" 0.25 ] }')
+def test_eq_math():
+    flat = MX.flat_bands()
+    assert all(abs(db) < 1e-6 for db in MX.response(flat, [30, 1000, 15000]))
+    b = MX.flat_bands(); b[5]["gain"] = 12.0                       # +12 dB peak at 1 kHz
+    one, far = MX.response(b, [1000, 100])
+    assert abs(one - 12) < 0.01 and abs(far) < 0.5
+    b[5]["on"] = False
+    assert abs(MX.response(b, [1000])[0]) < 1e-6
+    hp = MX.flat_bands(); hp[0].update(type="highpass", freq=100.0, q=0.707)
+    low, cut, high = MX.response(hp, [20, 100, 5000])
+    assert low < -25 and abs(cut + 3) < 0.2 and abs(high) < 0.1
+    # old configs: plain gains per band
+    assert [x["gain"] for x in MX.bands([3, -2])][:3] == [3, -2, 0]
+    assert MX.bands([{"type": "bogus", "freq": 1e6, "q": 99}])[0] == dict(MX.flat_bands()[0], freq=20000.0, q=10.0)
+
+
+def test_config_files():
+    conf = MX.config("chat", HEADSET, MX.PRESETS["output"]["Bass boost"], 0.5)
+    assert 'node.name = "gearshift_mix_chat"' in conf and f'target.object = "{HEADSET}"' in conf
+    assert conf.count("label = bq_raw config = { coefficients = [ { rate = 48000") == 10
+    assert '"Gain 1" = 0.5' in conf and "media.class = Audio/Sink" in conf
+    mic = MX.config("mic", MIC, None, 1.0)
+    assert "media.class = Audio/Source" in mic and f'target.object = "{MIC}"' in mic
+    spatial = MX.config("game", HEADSET, None, 1.0, spatial=True)
+    assert "audio.position = [ FL FR FC LFE RL RR SL SR ]" in spatial and "Game (Gearshift, 7.1)" in spatial
+    assert spatial.count("label = delay") == 16 and spatial.count("label = bq_raw") == 16 + 20
+    # far ear: later and duller than the near one; rear speakers duller still
+    assert MX.ear_path("FL", "L")[0] == 0 and MX.ear_path("FL", "R")[0] > 0
+    assert MX.ear_path("SL", "R")[0] > MX.ear_path("FL", "R")[0] and MX.ear_path("RL", "L")[1] < 0
+    # pw-cli only takes about 1 KiB per value: the controls go in parts
+    parts = MX.props_params(None, 0.5, spatial=True)
+    assert len(parts) > 1 and all(len(p) < 1000 for p in parts) and parts[-1].endswith('"volR:Gain 1" 0.5 ] }')
     assert MX.gain(50) == 0.125 and MX.gain(80, mute=True) == 0 and MX.gain(100, factor=0.5) == 0.5
+    assert MX.chatmix_split(0) == (100, 100) and MX.chatmix_split(40) == (60, 100) and MX.chatmix_split(-30) == (100, 70)
+    assert all(MX.chatmix_pos(*MX.chatmix_split(p)) == p for p in (-100, -30, 0, 40, 100))
+
+
+def test_presets():
+    cfg = {"presets": {"Mine": {"kind": "output", "bands": [5]}, "Mic thing": {"kind": "mic", "bands": []}}}
+    assert "Mine" in MX.all_presets(cfg, "game") and "Mine" not in MX.all_presets(cfg, "mic")
+    assert "Clear voice" in MX.all_presets(cfg, "mic") and "Footsteps" not in MX.all_presets(cfg, "mic")
+    MX.save_preset(cfg, "Loud", "chat", [6] * 10)
+    assert cfg["presets"]["Loud"]["kind"] == "output" and cfg["presets"]["Loud"]["bands"][9]["gain"] == 6
 
 
 def test_app_names():
@@ -133,21 +184,29 @@ def test_start_route_change_stop():
     m = mixer(pw)
     cfg = {"enabled": True, "channels": {"chat": {"volume": 50}}, "apps": {"firefox": "media"}}
     m.apply(cfg)
-    assert m.running and m.target == (HEADSET, MIC)
-    assert f'target.object = "{HEADSET}"' in pw.config
+    assert m.running and set(pw.procs) == set(MX.CHANNELS)
+    assert {ch: m.target(ch) for ch in MX.CHANNELS} == {"game": HEADSET, "chat": HEADSET, "media": HEADSET,
+                                                         "aux": HEADSET, "mic": MIC}
     # Game and Mic take over as defaults; unsorted apps land in Game, remembered ones move
     assert pw.default == {"default.audio.sink": "gearshift_mix_game", "default.audio.source": "gearshift_mix_mic"}
     assert pw.channel_of(ff) == "media" and pw.channel_of(cs) == "game"
     # chat at 50 %: in the config file already, nothing to set live
-    assert '"Gain 1" = 0.125' in pw.config and pw.set_params("chat") == []
+    assert pw.control("chat", "vol:Gain 1") == 0.125 and pw.set_params("chat") == []
 
-    # live changes: only the channel that changed
+    # live changes: only the channel that changed, the volume alone when only it changed
     cfg["channels"]["chat"] = {"volume": 50, "mute": True}
-    cfg["channels"]["media"] = {"volume": 100, "eq": [6] + [0] * 9}
+    cfg["channels"]["media"] = {"volume": 100, "eq": [{"type": "lowpass", "freq": 300, "q": 0.7}]}
     m.apply(cfg)
-    assert pw.set_params("chat")[-1].endswith('"vol:Gain 1" 0.0 ] }')
-    assert '"b0:Gain" 6.0' in pw.set_params("media")[-1]
-    assert pw.set_params("game") == []
+    assert pw.control("chat", "vol:Gain 1") == 0.0 and len(pw.set_params("chat")) == 1
+    assert pw.control("media", "eq0:b0") == MX.biquad(MX.bands(cfg["channels"]["media"]["eq"])[0])[0]
+    assert pw.set_params("game") == [] and len(pw.procs) == 5          # nothing restarted
+
+    # master and the ChatMix slider scale the outputs, not the mic
+    cfg["channels"]["master"] = {"volume": 50}
+    cfg["chatmix"] = 50                                                # Chat stays, Game at 50 %
+    m.apply(cfg)
+    assert pw.control("game", "vol:Gain 1") == round(0.125 * 0.125, 5)
+    assert pw.control("aux", "vol:Gain 1") == 0.125 and pw.set_params("mic") == []
 
     # a new app that was sorted before goes straight to its channel
     dc = pw.add_stream("Discord", "Discord")
@@ -161,21 +220,34 @@ def test_start_route_change_stop():
     st = m.status(cfg)
     assert {s["app"]: s["channel"] for s in st["streams"]} == {"firefox": "media", "cs2": "game", "discord": None}
     assert [d["name"] for d in st["outputs"]] == [HEADSET, "alsa_output.pci.analog-stereo"]
+    assert st["devices"]["mic"] == MIC
     # forgotten: back to the default
     del cfg["apps"]["firefox"]
     m.route(cfg["apps"])
     assert pw.channel_of(ff) == "game"
 
-    # another output device: the mixer starts again playing into it
-    cfg["output"] = "alsa_output.pci.analog-stereo"
+    # Media to the speakers: only Media starts again, and its apps come back to it
+    cfg["apps"]["firefox"] = "media"
+    m.route(cfg["apps"])
+    chat_proc = pw.procs["chat"]
+    cfg["channels"]["media"]["device"] = "alsa_output.pci.analog-stereo"
     m.apply(cfg)
-    assert 'target.object = "alsa_output.pci.analog-stereo"' in pw.config and m.target[0] == cfg["output"]
+    assert 'target.object = "alsa_output.pci.analog-stereo"' in pw.configs["media"]
+    assert pw.procs["chat"] is chat_proc and m.target("game") == HEADSET
+    assert pw.channel_of(ff) == "media"
+    # virtual surround: Game starts again as a 7.1 output
+    cfg["channels"]["game"] = {"spatial": True}
+    m.apply(cfg)
+    assert "audio.channels = 8" in pw.configs["game"] and m.procs["game"]["spatial"]
+    cfg["channels"]["game"]["volume"] = 50
+    m.apply(cfg)
+    assert pw.control("game", "volL:Gain 1") == pw.control("game", "volR:Gain 1") > 0
 
     # off: the old defaults come back, apps it moved are let go
     cfg["enabled"] = False
     m.apply(cfg)
     pw.gone()
-    assert not m.running and pw.proc.poll() == 0
+    assert not m.running and all(p.poll() == 0 for p in pw.procs.values())
     assert pw.default == {"default.audio.sink": HEADSET, "default.audio.source": MIC}
     assert pw.targets == {dc: 12}
 
@@ -183,12 +255,13 @@ def test_start_route_change_stop():
 def test_dial_scales_game_and_chat():
     pw = FakePW()
     m = mixer(pw)
-    cfg = {"enabled": True, "channels": {"game": {"volume": 100}, "chat": {"volume": 100}}}
+    cfg = {"enabled": True, "chatmix": -100}
     m.apply(cfg)
-    m.set_dial(cfg, 100, 50)
-    assert pw.set_params("chat")[-1].endswith('"vol:Gain 1" 0.125 ] }') and pw.set_params("game") == []
+    assert pw.control("chat", "vol:Gain 1") == 0.0          # the slider: all Game
+    m.set_dial(cfg, 100, 50)                                # the dial wins while it's there
+    assert pw.control("chat", "vol:Gain 1") == 0.125 and pw.set_params("game") == []
     m.set_dial(cfg, None)
-    assert pw.set_params("chat")[-1].endswith('"vol:Gain 1" 1.0 ] }')
+    assert pw.control("chat", "vol:Gain 1") == 0.0
 
 
 def test_without_pipewire_nothing_runs():
@@ -225,7 +298,7 @@ def test_daemon_mixer_and_chatmix_dial(monkeypatch, tmp_path):
     assert fake.chatmix == 1 and dm.mixer.dial == (100, 70)
     fake.push(SS.E_CHATMIX, 40, 100)
     assert dm.mixer.dial == (40, 100)
-    assert pw.set_params("game")[-1].endswith(f'"vol:Gain 1" {MX.gain(40)} ] }}')
+    assert pw.control("game", "vol:Gain 1") == MX.gain(40)
     assert dm.handle({"cmd": "mixer_status"})["dial"] == {"game": 40, "chat": 100}
 
     cfg["mixer"]["enabled"] = False
@@ -246,10 +319,10 @@ def test_daemon_brings_the_mixer_back(monkeypatch, tmp_path):
     dm.mixer = mixer(pw)
     dm.cfg.data["mixer"]["enabled"] = True
     dm.apply_mixer()
-    first = pw.proc
+    first = pw.procs["chat"]
     first.alive = False                     # PipeWire restarted: our process went with it
     dm._mixer_tick()
-    assert dm.mixer.running and pw.proc is not first
+    assert dm.mixer.running and pw.procs["chat"] is not first
     ff = pw.add_stream("firefox", "Firefox")
     dm.cfg.data["mixer"]["apps"] = {"firefox": "aux"}
     dm._mixer_tick()
