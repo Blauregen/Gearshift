@@ -14,8 +14,9 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 from .art import DeviceArt
-from ..config import bank_key
-from .widgets import (BatteryBadge, ColorField, DpiTrack, KeyCapture, ModifierBar, Swatch, icon, pretty_key,
+from ..config import bank_key, key_base
+from ..hidpp.features import DpiCaps
+from .widgets import (BatteryBadge, ColorField, DpiTrack, KeyCapture, KeyList, ModifierBar, Swatch, icon, pretty_key,
                       record_button)
 
 
@@ -208,7 +209,7 @@ class DevicePage(QWidget):
         self.uid = uid
         dev = self.store.device(uid) or {}
         headset = dev.get("kind") == "headset"
-        avail = {"light": bool(dev.get("zones")), "dpi": bool(dev.get("dpi")), "audio": bool(dev.get("audio")),
+        avail = {"light": bool(dev.get("zones") or dev.get("perkey")), "dpi": bool(dev.get("dpi")), "audio": bool(dev.get("audio")),
                  # a headset has nothing to assign unless it has G-keys
                  "assign": not headset or bool(dev.get("gkeys"))}
         for k, b in self.buttons.items():
@@ -243,6 +244,19 @@ EFFECT_LABELS = {"onboard": "Device default (its own lighting)", "fixed": "Fixed
 SWATCHES = ["#FFFFFF", "#FF2A2A", "#FF8A00", "#FFD400", "#3DFF6E", "#00B4FF", "#3D5AFE", "#B14DFF", "#FF3DAE"]
 
 
+NUMPAD = [f"KEY_KP{i}" for i in range(10)] + ["KEY_NUMLOCK", "KEY_KPSLASH", "KEY_KPASTERISK", "KEY_KPMINUS",
+                                              "KEY_KPPLUS", "KEY_KPENTER", "KEY_KPDOT"]
+KEY_GROUPS = [
+    ("WASD", ["KEY_W", "KEY_A", "KEY_S", "KEY_D"]),
+    ("ARROWS", ["KEY_UP", "KEY_LEFT", "KEY_DOWN", "KEY_RIGHT"]),
+    ("LETTERS", [f"KEY_{chr(c)}" for c in range(ord("A"), ord("Z") + 1)]),
+    ("NUMBERS", [f"KEY_{i}" for i in range(10)]),
+    ("F-KEYS", [f"KEY_F{i}" for i in range(1, 13)]),
+    ("NUMPAD", NUMPAD),
+    ("G-KEYS", [f"G{i}" for i in range(1, 6)]),
+]
+
+
 class LightingView(QWidget):
     def __init__(self, store):
         super().__init__()
@@ -252,10 +266,12 @@ class LightingView(QWidget):
         self._loading = False
         l = QHBoxLayout(self); l.setContentsMargins(0, 0, 0, 0); l.setSpacing(0)
         p = SidePanel("LIGHTING")
-        p.lay.addWidget(label("ZONE", "h2"))
-        self.zones = QComboBox(); p.lay.addWidget(self.zones)
-        p.lay.addWidget(label("EFFECT", "h2"))
-        self.effect = QComboBox(); p.lay.addWidget(self.effect)
+        self.zones = QComboBox(); self.effect = QComboBox()
+        self.base_box = vbox(label("ZONE", "h2"), self.zones, label("EFFECT", "h2"), self.effect, spacing=12)
+        p.lay.addWidget(self.base_box)
+        self.keys_label = label("", "muted"); self.keys_label.setWordWrap(True)
+        self.keys_box = vbox(label("SELECTED KEYS", "h2"), self.keys_label, spacing=8)
+        p.lay.addWidget(self.keys_box)
         self.color_box = vbox(label("COLOR", "h2"), spacing=8)
         self.field = ColorField(); self.color_box.layout().addWidget(self.field)
         self.hex = QLineEdit(); self.hex.setMaxLength(7); self.hex.setFixedWidth(110)
@@ -271,9 +287,24 @@ class LightingView(QWidget):
         self.speed_box = vbox(label("SPEED", "h2"), self.speed, spacing=6)
         self.bright_box = vbox(label("BRIGHTNESS", "h2"), self.bright, spacing=6)
         p.lay.addWidget(self.speed_box); p.lay.addWidget(self.bright_box)
+        self.unpaint = QPushButton("REMOVE KEY COLOR"); self.unpaint.clicked.connect(self._unpaint)
+        done = QPushButton("DONE"); done.clicked.connect(lambda: self.art.select_keys(()))
+        self.keys_actions = hbox(self.unpaint, done, "stretch")
+        p.lay.addWidget(self.keys_actions)
         p.lay.addStretch(1)
         self.art = DeviceArt()
-        l.addWidget(p); l.addWidget(self.art, 1)
+        self.art.selection_changed.connect(self._show)
+        self.group_btns = []
+        for name, keys in [("ALL", None)] + KEY_GROUPS:
+            b = QPushButton(name)
+            b.clicked.connect(lambda _=False, k=keys: self.art.select_keys(self.art.selectable if k is None else k))
+            self.group_btns.append((b, keys))
+        self.hint = label("", "muted"); self.hint.setAlignment(Qt.AlignCenter); self.hint.setWordWrap(True)
+        self.keys_bar = vbox(hbox("stretch", *(b for b, _ in self.group_btns), "stretch", spacing=4), self.hint,
+                             margins=(20, 20, 20, 0))
+        right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(0)
+        rl.addWidget(self.keys_bar); rl.addWidget(self.art, 1)
+        l.addWidget(p); l.addWidget(right, 1)
         self.zones.currentIndexChanged.connect(self._zone)
         self.effect.currentIndexChanged.connect(self._changed)
         self.field.picked.connect(self._picked)
@@ -302,12 +333,16 @@ class LightingView(QWidget):
                 self.effect.addItem(EFFECT_LABELS[e], e)
         self._loading = False
         light = self.store.settings(uid)["lighting"]
-        own = [k for k in light if k != "all"]
+        own = [k for k in light if k not in ("all", "keys")]
         self.zone_key = "all" if "all" in light or not own else own[0]
         self.zones.blockSignals(True)
         self.zones.setCurrentIndex(max(0, self.zones.findData(self.zone_key)))
         self.zones.blockSignals(False)
-        self._show()
+        perkey = dev.get("perkey") or []
+        self.keys_bar.setVisible(bool(perkey))
+        for b, keys in self.group_btns:
+            b.setVisible(keys is None or any(k in perkey for k in keys))
+        self.art.set_selectable(perkey)          # drops the old selection, which calls _show()
 
     def _spec(self, create=False):
         light = self.store.settings(self.uid)["lighting"]
@@ -319,22 +354,55 @@ class LightingView(QWidget):
         return light[self.zone_key]
 
     def _show(self):
+        if not self.uid:
+            return
         s = self._spec()
+        keys = self._selected()
+        color = next((c for k in keys if (c := self._painted().get(k))), s.get("color", ACCENT))
         self._loading = True
         i = self.effect.findData(s.get("effect", "fixed")); self.effect.setCurrentIndex(max(0, i))
-        self.field.set_color(QColor(s.get("color", ACCENT)))
-        self.hex.setText(s.get("color", ACCENT).upper())
+        self.field.set_color(QColor(color))
+        self.hex.setText(color.upper())
         self.speed.setValue(int(s.get("period", 3000)))
         self.bright.setValue(int(s.get("brightness", 100)))
         self._loading = False
         self._visibility()
-        self._glow(s)
+        self._glow()
 
-    def _glow(self, _spec=None):
+    def _glow(self):
         self.art.set_lighting(self.store.settings(self.uid)["lighting"])
+
+    def _selected(self) -> list[str]:
+        """Selected keys, in the order the device lists them."""
+        return [k for k in (self.store.device(self.uid) or {}).get("perkey", []) if k in self.art.selection]
+
+    def _primary(self) -> int:
+        zones = (self.store.device(self.uid) or {}).get("zones", [])
+        return next((z["index"] for z in zones if z["location"] == "primary"), 0)
+
+    def _painted(self) -> dict:
+        """Key colours that show right now."""
+        light = self.store.settings(self.uid)["lighting"]
+        return (light.get("keys") or {}) if key_base(light, self._primary()) else {}
 
     def _visibility(self):
         e = self.effect.currentData()
+        keys = self._selected()
+        self.base_box.setVisible(not keys)
+        self.keys_box.setVisible(bool(keys)); self.keys_actions.setVisible(bool(keys))
+        names = [pretty_key(k) for k in keys]
+        self.keys_label.setText(", ".join(names) if len(names) <= 8 else f"{len(names)} keys")
+        self.unpaint.setEnabled(any(k in self._painted() for k in keys))
+        light = self.store.settings(self.uid)["lighting"]
+        if keys:
+            self.hint.setText("Pick a color for these keys")
+        elif light.get("keys") and not self._painted():
+            self.hint.setText("Your key colors are kept, but they only show with the effect Fixed or Off")
+        else:
+            self.hint.setText("Click keys to give them their own color. Ctrl+click or drag to select several.")
+        if keys:
+            self.color_box.setVisible(True); self.speed_box.setVisible(False); self.bright_box.setVisible(False)
+            return
         self.color_box.setVisible(e in ("fixed", "breathing", "pulse", "ripple"))
         self.speed_box.setVisible(e in ("breathing", "cycle", "ripple"))
         self.bright_box.setVisible(e in ("breathing", "cycle"))
@@ -352,6 +420,8 @@ class LightingView(QWidget):
         self.hex.setText(c.name().upper()); self._changed()
 
     def _hex(self):
+        if not self.hex.isModified():            # only left the field: nothing was typed
+            return
         c = QColor(self.hex.text())
         if c.isValid():
             self.field.set_color(c); self._changed()
@@ -359,17 +429,48 @@ class LightingView(QWidget):
     def _changed(self):
         if self._loading or not self.uid:
             return
+        if self.art.selection:
+            self._paint()
+            return
         s = self._spec(create=True)
         s.update(effect=self.effect.currentData() or "fixed", color=self.hex.text().upper() or ACCENT,
                  period=self.speed.value(), brightness=self.bright.value())
         light = self.store.settings(self.uid)["lighting"]
         if self.zone_key == "all":   # 'all' overrides per-zone settings
-            for k in [k for k in light if k != "all"]:
+            for k in [k for k in light if k not in ("all", "keys")]:
                 del light[k]
         if s["effect"] == "onboard":   # nothing to control: forget it so the device keeps its own
             light.pop(self.zone_key, None)
+        self._apply()
+
+    def _paint(self):
+        """Give the selected keys the picked colour. That needs a still base: an animation turns
+        into its fixed colour; a base without one of its own (device default, cycle) goes dark."""
+        light = self.store.settings(self.uid)["lighting"]
+        if not key_base(light, self._primary()):
+            zone = str(self._primary())
+            spec = light.get(zone) or light.get("all") or {}
+            still = "fixed" if spec.get("effect") in ("breathing", "pulse", "ripple") else "off"
+            light[zone if zone in light else "all"] = {"color": ACCENT, "period": 3000, "brightness": 100,
+                                                       **spec, "effect": still}
+            self._loading = True
+            self.effect.setCurrentIndex(max(0, self.effect.findData(self._spec()["effect"])))
+            self._loading = False
+        light.setdefault("keys", {}).update(dict.fromkeys(self._selected(), self.hex.text().upper()))
+        self._apply()
+
+    def _unpaint(self):
+        light = self.store.settings(self.uid)["lighting"]
+        for k in self._selected():
+            light.get("keys", {}).pop(k, None)
+        if not light.get("keys"):
+            light.pop("keys", None)
+        self._show()
+        self._apply()
+
+    def _apply(self):
         self._visibility()
-        self._glow(s)
+        self._glow()
         self.store.call("preview_lighting", uid=self.uid, lighting=self.store.settings(self.uid)["lighting"])
         self.store.commit()
 
@@ -522,12 +623,15 @@ class AssignView(QWidget):
         self.cap_assign.setEnabled(False); self.cap_assign.clicked.connect(self._assign_captured)
         cap_clear = QPushButton("CLEAR"); cap_clear.clicked.connect(self._clear_captured)
         self.cap_mods = ModifierBar(self.cap)
-        self.pages.addWidget(vbox(label("Press ● RECORD and a keystroke or key combination, then ASSIGN. Keys are "
-                                        "stored by physical position, so your German layout works. If the "
-                                        "desktop catches a shortcut (Super+L locks the screen), switch the "
-                                        "modifier on below and press only the key.", "muted"),
+        self.key_list = KeyList()
+        self.key_list.picked.connect(self.cap.set_key)
+        self.key_list.activated.connect(self._assign_captured)
+        self.cap.recording_changed.connect(lambda on: on and self.key_list.clear_choice())
+        self.pages.addWidget(vbox(label("Press ● RECORD and a key or combination, or pick a key from the list, then "
+                                        "ASSIGN. Switch on modifiers to add them, also for shortcuts the desktop "
+                                        "would catch (Super+L). Keys are named as on a US keyboard.", "muted"),
                                   hbox(self.cap_rec, self.cap), self.cap_mods,
-                                  hbox(cap_clear, "stretch", self.cap_assign), "stretch"))
+                                  hbox(cap_clear, "stretch", self.cap_assign), self.key_list))
         self.pages.widget(1).findChild(QLabel).setWordWrap(True)
         # actions (run a command / app)
         self.cmd_edit = QLineEdit(); self.cmd_edit.setPlaceholderText("e.g. obs, spotify, hyprctl dispatch ...")
@@ -707,6 +811,7 @@ class AssignView(QWidget):
     def _clear_captured(self):
         self.cap_mods.clear()
         self.cap.reset()
+        self.key_list.clear_choice()
         self.cap_assign.setEnabled(False)
 
     def _refresh_macros(self):
@@ -951,9 +1056,10 @@ class SensitivityView(QWidget):
         if d.get("values"):
             self.track.set_range(min(d["values"]), max(d["values"]), 50)
         elif d:
-            self.track.set_range(d["min"], d["max"], d["step"] or 50)
+            self.track.set_range(d["min"], d["max"], d["step"] or 50, DpiCaps(**d).clamp)
         s = self.store.settings(uid)
         self._loading = True
+        self.shift.setRange(min(50, self.track.lo), max(25600, self.track.hi))
         self.track.set_levels(s["dpi_levels"], min(s["dpi_index"], len(s["dpi_levels"]) - 1), s["dpi_shift"])
         self.shift.setValue(s["dpi_shift"])
         self.rate.clear()

@@ -12,7 +12,7 @@ import os
 import re
 import time
 from struct import error as struct_error
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from . import features as F
 from .device import DIRECT, FeatureMissing, HidppDevice, HidppError
@@ -50,6 +50,8 @@ class GDevice:
     sidetone: bool = False                                 # headset: 0x8300
     eq: F.EqInfo | None = None                             # headset: 0x8310 bands
     auto_off: bool = False                                 # headset: 0x1F20 v2 power-off timer
+    model_ids: list[str] = field(default_factory=list)     # product ids of the model ...
+    model_ext: int = 0                                     # ... and its colour variant
     incomplete: bool = False                               # some of the probe went unanswered
 
     def refresh_spy(self) -> None:
@@ -62,11 +64,10 @@ class GDevice:
     def caps_dict(self) -> dict:
         return {
             "uid": self.uid, "name": self.name, "kind": self.kind,
+            "model": {"ids": self.model_ids, "ext": self.model_ext},
             "wireless": self.via_receiver or bool(self.hidraw.dj_parent) or self.hidraw.bus == "bluetooth",
             "features": [f"0x{f:04X}" for f in sorted(self.features)],
-            "dpi": None if not self.dpi_caps else {
-                "values": self.dpi_caps.values, "min": self.dpi_caps.min,
-                "max": self.dpi_caps.max, "step": self.dpi_caps.step},
+            "dpi": asdict(self.dpi_caps) if self.dpi_caps else None,
             "report_rates": self.report_rates,
             "zones": [{"index": z.index, "location": z.location,
                        "effects": [F.EFFECT_NAMES.get(e, hex(e)) for e in z.effects]}
@@ -74,7 +75,9 @@ class GDevice:
             "gkeys": self.gkeys,
             "mkeys": self.mkeys,
             "mr_key": self.mr_key,
-            "perkey_keys": len(self.perkey),
+            # keys that can have their own colour, by evdev name (mice use other key ids)
+            "perkey": list(dict.fromkeys(F.perkey_names(self.perkey).values()))
+            if self.kind in ("keyboard", "numpad") else [],
             "button_names": self.button_names,
             "spy_buttons": self.spy_only,
             "buttons": len(self.evdev_paths) > 0,
@@ -167,7 +170,7 @@ class DeviceManager:
         return g
 
     PROBES = ("_probe_dpi", "_probe_rates", "_probe_zones", "_probe_gkeys", "_probe_perkey",
-              "_probe_sidetone", "_probe_eq", "_probe_auto_off")
+              "_probe_sidetone", "_probe_eq", "_probe_auto_off", "_probe_model")
 
     def probe_features(self, g: GDevice) -> bool:
         """Ask the device what it supports. Read only. A step the device didn't answer
@@ -200,9 +203,12 @@ class DeviceManager:
             g.refresh_spy()
 
     @staticmethod
+    def _probe_model(g):
+        g.model_ids, g.model_ext = F.model_ids(g.hid)
+
+    @staticmethod
     def _probe_dpi(g):
-        if g.hid.has(F.F_ADJUSTABLE_DPI):
-            g.dpi_caps = F.dpi_caps(g.hid)
+        g.dpi_caps = F.dpi_caps(g.hid)
 
     @staticmethod
     def _probe_rates(g):

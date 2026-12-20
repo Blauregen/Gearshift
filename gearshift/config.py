@@ -12,7 +12,9 @@ Schema (all keys optional except where noted):
         "<uid>": {
           "dpi_levels": [800, 1600, 3200], "dpi_index": 1, "dpi_shift": 400,
           "report_rate": 1000,
-          "lighting": {"all": {"effect": "fixed", "color": "#00B4FF", "period": 3000, "brightness": 100}},
+          "lighting": {"all": {"effect": "fixed", "color": "#00B4FF", "period": 3000, "brightness": 100},
+                       # per zone: "<zone index>": {...same...}; single keys, over a fixed or off base:
+                       "keys": {"KEY_W": "#FF2A2A"}},
           "assignments":       {"BTN_SIDE": {"type": "key", "keys": ["KEY_LEFTCTRL", "KEY_C"]}},
           "assignments_shift": {"BTN_SIDE": {"type": "media", "key": "KEY_PLAYPAUSE"}},
           "sidetone": 30, "eq": [4, 2, 0, 0, -2], "auto_off": 30          # headsets
@@ -77,6 +79,13 @@ def bank_key(bank: int, key: str) -> str:
     """Assignment name of a G-key in an M-key bank: M1 keeps the plain name ("G1") so
     older profiles keep working; M2 and up are stored as "M2/G1"."""
     return key if bank <= 1 else f"M{bank}/{key}"
+
+
+def key_base(lighting: dict, primary: int) -> dict | None:
+    """The spec under the per-key colours: the primary zone's, if it is fixed or off. The
+    firmware shows an animation instead of key colours, and "device default" is its own."""
+    spec = lighting.get(str(primary)) or lighting.get("all") or {}
+    return spec if spec.get("effect") in ("fixed", "off") else None
 
 
 class Config:

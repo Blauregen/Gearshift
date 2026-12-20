@@ -7,9 +7,10 @@ import sys
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton,
-                               QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
+                               QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
+from . import pictures
 from .pages import DevicePage, HomePage, ProfilesPage, label
 from .store import Store
 from .theme import QSS
@@ -59,6 +60,10 @@ class MainWindow(QMainWindow):
         self.tray_action.setChecked(self.settings.value("close_to_tray", True, type=bool))
         self.tray_action.toggled.connect(lambda on: self.settings.setValue("close_to_tray", on))
         menu.addSeparator(); menu.addAction(self.tray_action)
+        a = QAction("Show real device pictures (downloads them)", self, checkable=True)
+        a.setChecked(pictures.library().enabled)
+        a.toggled.connect(self.set_pictures)
+        menu.addAction(a); self.pictures_action = a
         gear.clicked.connect(lambda: menu.exec(gear.mapToGlobal(gear.rect().bottomLeft())))
         t.addWidget(logo); t.addWidget(brand); t.addStretch(1); t.addWidget(mid); t.addStretch(1); t.addWidget(gear)
         v.addWidget(top)
@@ -222,6 +227,27 @@ class MainWindow(QMainWindow):
     def open_device(self, uid):
         self.device.open(uid)
         self.stack.setCurrentWidget(self.device)
+
+    PICTURES_WARNING = (
+        "The device pictures are Logitech's copyrighted G HUB artwork. They are not part of "
+        "Gearshift and Gearshift has no license to them.\n\n"
+        "If you switch this on, the window downloads the picture of each connected model from "
+        "assets.openlogi.org, an unofficial mirror run by a third party. That server sees your "
+        "IP address and which models you have.\n\n"
+        "Whether you may download and use these pictures is your own responsibility. "
+        "Switch them on anyway?")
+
+    def set_pictures(self, on: bool) -> None:
+        """Real device pictures are off until the user agrees to the warning."""
+        if on and QMessageBox.warning(
+                self, "Download device pictures?", self.PICTURES_WARNING,
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            self.pictures_action.blockSignals(True)
+            self.pictures_action.setChecked(False)
+            self.pictures_action.blockSignals(False)
+            return
+        self.settings.setValue("device_pictures", on)
+        pictures.library().set_enabled(on)
 
     def go_home(self):
         self.stack.setCurrentWidget(self.home)

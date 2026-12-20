@@ -367,3 +367,25 @@ def test_headset_audio_page(qapp, monkeypatch):
     assert s["sidetone"] is None and s["eq"] is None
     w.open_device("c547:01")                               # a mouse: no audio button
     assert not d.buttons["audio"].isVisibleTo(d)
+
+
+def test_device_pictures_are_off_until_the_warning_is_accepted(qapp, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from gearshift.gui import pictures
+    monkeypatch.setattr(pictures, "_library", None)
+    w, _ = window(monkeypatch, tray=True)
+    assert not w.pictures_action.isChecked() and not pictures.library().enabled     # opt-in
+
+    answers = []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a: answers.pop(0)))
+    answers.append(QMessageBox.Cancel)
+    w.pictures_action.setChecked(True)                    # declined: stays off, nothing saved
+    assert not w.pictures_action.isChecked() and not pictures.library().enabled
+    assert not w.settings.value("device_pictures", False, type=bool)
+
+    answers.append(QMessageBox.Yes)
+    w.pictures_action.setChecked(True)
+    assert pictures.library().enabled and w.settings.value("device_pictures", False, type=bool)
+
+    w.pictures_action.setChecked(False)                   # switching off needs no warning
+    assert not pictures.library().enabled and not answers

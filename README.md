@@ -15,9 +15,11 @@ app with a G Hub-style interface.
 - **Per-app profiles:** switch DPI, lighting and buttons when a game or app comes to the
   front (Hyprland, KDE Plasma, Steam Game Mode, GNOME and more, see below).
 - **Sensitivity:** up to 5 DPI levels, DPI shift ("sniper") and report rate.
+  A DPI action on a keyboard key switches the mouse, for mice without a spare button.
 - **Assignments:** remap any button or key to key combos, mouse buttons, media keys, DPI
   actions, shell commands or macros. Includes a G-Shift layer and G-keys on keyboards
-  (they act as F1–F5 until you assign them). Press a button on the device to select it.
+  (they act as F1–F5 until you assign them). Keys your keyboard doesn't have (number pad,
+  F13–F24, navigation on a 60% board) can be picked from a searchable list. Press a button on the device to select it.
   On a G502, G6 (sniper) to G9 and the wheel tilts are listed by name. Extra mouse buttons
   that don't reach Linux in host mode are read over HID++ instead, so they can be assigned too.
 - **Macros:** recorded with timing, in *no repeat*, *repeat while held* and *toggle* modes.
@@ -26,11 +28,13 @@ app with a G Hub-style interface.
   other keyboards still reach the desktop. For those, switch on CTRL/SHIFT/ALT/SUPER under
   the field and press only the key: Super+L is recorded without the screen locking.
   Press ● RECORD to start and ■ STOP to finish (Esc, Enter and Tab are recorded too).
-- **Lighting:** fixed, breathing, colour cycle, pulse and ripple, per zone. Per-key keyboards
-  are painted key by key. *Device default* leaves the device's own lighting alone.
-- **Device illustrations** lit live with your lighting (breathing, cycle and ripple animate),
-  with a full ISO/ANSI keyboard layout in your language. In Assignments, click a key or button
-  on the drawing to select it.
+- **Lighting:** fixed, breathing, colour cycle, pulse and ripple, per zone. On per-key
+  keyboards, click, Ctrl+click or drag over keys on the Lighting page to give them their own
+  color, over a *Fixed* or *Off* background. *Device default* leaves the device's own lighting alone.
+- **Pictures of your devices** in their own color, lit live with your lighting (breathing,
+  cycle and ripple animate). Click a key or button on the picture to select it. Off by
+  default: they are Logitech's artwork, [downloaded](#device-pictures) only if you switch them
+  on. Otherwise Gearshift draws the device.
 - **Battery** level for wireless devices.
 - **Headsets:** sidetone, equalizer (with presets) and auto power-off, per profile, plus
   lighting and battery. Each starts at *Headset default*, which leaves the headset's own
@@ -53,6 +57,7 @@ app with a G Hub-style interface.
 | Device | Connection | Status |
 |---|---|---|
 | G502 LIGHTSPEED | LIGHTSPEED receiver | DPI, report rate, lighting, buttons |
+| PRO X 2 (mouse) | USB cable | DPI, report rate |
 | G915 WIRELESS | LIGHTSPEED receiver | lighting, G-keys, key remapping |
 
 Other HID++ 2.0 devices (most G mice and keyboards since around 2017) should work, since
@@ -130,6 +135,21 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
 - No compiled dependencies: Gearshift talks to evdev and uinput directly, so it installs
   on immutable distros without a compiler.
 
+## Device pictures
+
+The pictures are Logitech's copyrighted G HUB artwork. Gearshift doesn't include them and has
+no license to them, so they are **off by default**. If you switch on *Show real device
+pictures* in the gear menu, Gearshift first shows a warning; once you agree, the window
+downloads each connected model's picture from `assets.openlogi.org`, an unofficial mirror run
+by the [OpenLogi](https://github.com/AprilNEA/OpenLogi) project, and keeps it in
+`~/.cache/gearshift/pictures`. The server sees your IP address and which model's files are
+requested, nothing else. Whether you may download and use the pictures is your own
+responsibility. Switch the option off again to stop the downloads.
+
+Gearshift draws the device itself when the model has no picture, and on the Lighting and
+Assignments pages when the picture doesn't show where the keys are or lacks the extra key of
+your ISO layout. The legends in a picture may be for another country than your keyboard's.
+
 ## Troubleshooting
 
 ```bash
@@ -152,6 +172,9 @@ for that once). Contributions are very welcome, see [CONTRIBUTING.md](CONTRIBUTI
 The HID++ protocol work stands on the shoulders of [Solaar](https://github.com/pwr-Solaar/Solaar),
 [libratbag](https://github.com/libratbag/libratbag) and, for headsets,
 [HeadsetControl](https://github.com/Sapd/HeadsetControl), which documented much of it in the open.
+
+Device pictures are © Logitech and come from [OpenLogi](https://github.com/AprilNEA/OpenLogi)'s
+asset mirror; they are not part of this repository or its license.
 
 ## License
 

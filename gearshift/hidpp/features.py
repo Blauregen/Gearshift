@@ -21,6 +21,7 @@ F_UNIFIED_BATTERY = 0x1004
 F_ADC_MEASUREMENT = 0x1F20      # headsets: battery voltage, active/inactive, auto power-off
 F_REPROG_KEYS_V4 = 0x1B04
 F_ADJUSTABLE_DPI = 0x2201
+F_EXT_ADJUSTABLE_DPI = 0x2202   # 2023 and later mice (PRO X 2 ...)
 F_REPORT_RATE = 0x8060
 F_EXT_REPORT_RATE = 0x8061
 F_COLOR_LED_EFFECTS = 0x8070
@@ -114,6 +115,15 @@ def unit_id(dev: HidppDevice) -> str | None:
     return uid.hex() if any(uid) and uid != b"\xff\xff\xff\xff" else None
 
 
+def model_ids(dev: HidppDevice) -> tuple[list[str], int]:
+    """The model's product ids, one per way to connect it, and which colour variant it is."""
+    if not dev.has(F_FW_INFO):
+        return [], 0
+    r = dev.call(F_FW_INFO, 0)
+    ids = [r[i:i + 2].hex() for i in (7, 9, 11)]
+    return [i for i in ids if i not in ("0000", "ffff")], r[13]
+
+
 def get_onboard_mode(dev: HidppDevice) -> int | None:
     if not dev.has(F_ONBOARD_PROFILES):
         return None
@@ -133,23 +143,45 @@ class DpiCaps:
     min: int = 0                                        # range min..max/step
     max: int = 0
     step: int = 0
+    ranges: list[list[int]] = field(default_factory=list)   # [lo, hi, step] each, if the step varies
 
     def clamp(self, dpi: int) -> int:
         if self.values:
             return min(self.values, key=lambda v: abs(v - dpi))
         dpi = max(self.min, min(self.max, dpi))
-        if self.step:
-            dpi = self.min + round((dpi - self.min) / self.step) * self.step
+        lo, hi, step = next((r for r in self.ranges if dpi <= r[1]), (self.min, self.max, self.step))
+        if step:
+            dpi = min(hi, lo + round((dpi - lo) / step) * step)
         return dpi
 
 
-def dpi_caps(dev: HidppDevice, sensor: int = 0) -> DpiCaps:
+def _ext_dpi_words(dev: HidppDevice, sensor: int) -> list[int]:
+    """The 0x2202 DPI list comes in pages of 13 bytes, so a word can span two of them."""
+    data = b""
+    for page in range(16):
+        data += dev.call(F_EXT_ADJUSTABLE_DPI, 2, sensor, 0, page)[3:16]
+        words = [w for (w,) in struct.iter_unpack(">H", data[: len(data) // 2 * 2])]
+        if 0 in words:
+            return words[: words.index(0)]
+    return words
+
+
+def dpi_caps(dev: HidppDevice, sensor: int = 0) -> DpiCaps | None:
     """List encoding: 2-byte BE words; a word 0xE000|step means 'range with this step'
-    between the previous and next value. A 0 word terminates."""
-    r = dev.call(F_ADJUSTABLE_DPI, 1, sensor)
-    words = [struct.unpack(">H", r[i:i + 2])[0] for i in range(1, 15, 2)]
-    words = words[: words.index(0)] if 0 in words else words
+    between the previous and next value. A 0 word terminates. None: no adjustable DPI."""
+    if dev.has(F_ADJUSTABLE_DPI):
+        r = dev.call(F_ADJUSTABLE_DPI, 1, sensor)
+        words = [struct.unpack(">H", r[i:i + 2])[0] for i in range(1, 15, 2)]
+        words = words[: words.index(0)] if 0 in words else words
+    elif dev.has(F_EXT_ADJUSTABLE_DPI):
+        words = _ext_dpi_words(dev, sensor)
+    else:
+        return None
     caps = DpiCaps()
+    ranges = [[words[i - 1], words[i + 1], w & 0x1FFF] for i, w in enumerate(words) if w >> 13 == 0b111]
+    if len(ranges) > 1:
+        # one even step for the DPI scale; clamp() then picks what the sensor can do
+        return DpiCaps(min=ranges[0][0], max=ranges[-1][1], step=50, ranges=ranges)
     if any(w >> 13 == 0b111 for w in words):
         for i, w in enumerate(words):
             if w >> 13 == 0b111:
@@ -161,12 +193,19 @@ def dpi_caps(dev: HidppDevice, sensor: int = 0) -> DpiCaps:
 
 
 def get_dpi(dev: HidppDevice, sensor: int = 0) -> int:
-    r = dev.call(F_ADJUSTABLE_DPI, 2, sensor)
+    r = dev.call(F_ADJUSTABLE_DPI, 2, sensor) if dev.has(F_ADJUSTABLE_DPI) else \
+        dev.call(F_EXT_ADJUSTABLE_DPI, 5, sensor)
     return struct.unpack(">H", r[1:3])[0]
 
 
 def set_dpi(dev: HidppDevice, dpi: int, sensor: int = 0) -> None:
-    dev.call(F_ADJUSTABLE_DPI, 3, sensor, struct.pack(">H", dpi))
+    if dev.has(F_ADJUSTABLE_DPI):
+        dev.call(F_ADJUSTABLE_DPI, 3, sensor, struct.pack(">H", dpi))
+        return
+    # X, Y and lift-off distance are written together: same DPI both ways, lift-off unchanged
+    has_y = dev.call(F_EXT_ADJUSTABLE_DPI, 1, sensor)[2] & 0x01
+    lod = dev.call(F_EXT_ADJUSTABLE_DPI, 5, sensor)[9]
+    dev.call(F_EXT_ADJUSTABLE_DPI, 6, sensor, struct.pack(">HHB", dpi, dpi if has_y else 0, lod), long=True)
 
 
 # ---------------------------------------------------------------- report rate
@@ -290,12 +329,53 @@ def perkey_ids(dev: HidppDevice) -> list[int]:
     return [i for i in ids if 0 < i < 256]
 
 
-def perkey_fill(dev: HidppDevice, color: tuple[int, int, int], keys: list[int]) -> None:
-    """Paint every key one colour: 'set zones to single value' (13 keys a packet), then frame end."""
-    r, g, b = color
-    for i in range(0, len(keys), 13):
-        chunk = keys[i:i + 13]
-        dev.call(F_PER_KEY_LIGHTING_V2, 6, bytes((r, g, b)) + bytes(chunk), long=True)
+def _perkey_names() -> dict[int, str]:
+    """Key id -> evdev name. Up to 111 the id is the key's USB HID usage minus 3; the rest is
+    the G915's, as in Solaar and OpenRGB. Ids we have no name for only get the base colour."""
+    names = {i: f"KEY_{chr(64 + i)}" for i in range(1, 27)}                     # A-Z
+    names.update({27 + i: f"KEY_{(i + 1) % 10}" for i in range(10)})            # 1-9, 0
+    names.update({54 + i: f"KEY_F{i}" for i in range(1, 13)})
+    names.update({85 + i: f"KEY_KP{i}" for i in range(1, 10)})
+    names.update(enumerate(("KEY_ENTER", "KEY_ESC", "KEY_BACKSPACE", "KEY_TAB", "KEY_SPACE", "KEY_MINUS",
+                            "KEY_EQUAL", "KEY_LEFTBRACE", "KEY_RIGHTBRACE",
+                            "KEY_BACKSLASH", "KEY_BACKSLASH",                  # US backslash, ISO # by Enter
+                            "KEY_SEMICOLON", "KEY_APOSTROPHE", "KEY_GRAVE", "KEY_COMMA", "KEY_DOT",
+                            "KEY_SLASH", "KEY_CAPSLOCK"), 37))
+    names.update(enumerate(("KEY_SYSRQ", "KEY_SCROLLLOCK", "KEY_PAUSE", "KEY_INSERT", "KEY_HOME", "KEY_PAGEUP",
+                            "KEY_DELETE", "KEY_END", "KEY_PAGEDOWN", "KEY_RIGHT", "KEY_LEFT", "KEY_DOWN",
+                            "KEY_UP", "KEY_NUMLOCK", "KEY_KPSLASH", "KEY_KPASTERISK", "KEY_KPMINUS",
+                            "KEY_KPPLUS", "KEY_KPENTER"), 67))
+    names.update({95: "KEY_KP0", 96: "KEY_KPDOT", 97: "KEY_102ND", 98: "KEY_COMPOSE"})
+    names.update(enumerate(("KEY_LEFTCTRL", "KEY_LEFTSHIFT", "KEY_LEFTALT", "KEY_LEFTMETA", "KEY_RIGHTCTRL",
+                            "KEY_RIGHTSHIFT", "KEY_RIGHTALT", "KEY_RIGHTMETA"), 104))
+    names.update({153: "KEY_KBDILLUMTOGGLE", 155: "KEY_PLAYPAUSE", 156: "KEY_MUTE", 157: "KEY_NEXTSONG",
+                  158: "KEY_PREVIOUSSONG"})
+    names.update({179 + i: f"G{i}" for i in range(1, 6)})
+    return names
+
+
+PERKEY_NAMES = _perkey_names()
+PERKEY_LOGO = 210
+# PRO X TKL and PRO X RAPID number the keys above the number row differently
+_PRO_TOP_KEYS = {150: "KEY_KBDILLUMTOGGLE", 152: "KEY_PLAYPAUSE", 153: "KEY_MUTE", 154: "KEY_NEXTSONG",
+                 155: "KEY_PREVIOUSSONG"}
+
+
+def perkey_names(ids: list[int]) -> dict[int, str]:
+    """Names of the key ids one device has."""
+    names = {**PERKEY_NAMES, **_PRO_TOP_KEYS} if {152, 154} <= set(ids) else PERKEY_NAMES
+    return {i: names[i] for i in ids if i in names}
+
+
+def perkey_paint(dev: HidppDevice, colors: dict[int, tuple[int, int, int]]) -> None:
+    """Show {key id: colour} as one frame: 'set zones to single value' (13 keys of the same
+    colour a packet), then frame end."""
+    by_color: dict[tuple[int, int, int], list[int]] = {}
+    for key, color in colors.items():
+        by_color.setdefault(color, []).append(key)
+    for color, keys in by_color.items():
+        for i in range(0, len(keys), 13):
+            dev.call(F_PER_KEY_LIGHTING_V2, 6, bytes(color) + bytes(keys[i:i + 13]), long=True)
     dev.call(F_PER_KEY_LIGHTING_V2, 7, 0x00, 0x00, 0x00)
 
 

@@ -19,7 +19,7 @@ import threading
 import time
 
 from . import appwatch
-from .config import Config, bank_key
+from .config import Config, bank_key, key_base
 from .hidpp import features as F
 from .hidpp.device import FeatureMissing, HidppError
 from .hidpp.manager import DeviceManager, GDevice
@@ -217,9 +217,12 @@ class Daemon:
 
     @staticmethod
     def _active_lighting(lighting: dict) -> dict:
-        return {k: v for k, v in (lighting or {}).items() if v and v.get("effect", "fixed") != "onboard"}
+        """The zone specs we have to drive; "keys" only colours over them."""
+        return {k: v for k, v in (lighting or {}).items()
+                if k != "keys" and v and v.get("effect", "fixed") != "onboard"}
 
     def _apply_lighting(self, g: GDevice, lighting: dict) -> None:
+        painted = (lighting or {}).get("keys") or {}
         lighting = self._active_lighting(lighting)
         if not lighting:
             if g.uid in self.sw_light:            # hand the LEDs back to the device
@@ -235,23 +238,31 @@ class Daemon:
                 self.sw_light.add(g.uid)
             except HW_ERRORS as ex:
                 log.warning("%s: taking lighting control failed: %s", g.name, ex)
-        all_spec = lighting.get("all")
-        if g.perkey and all_spec and all_spec.get("effect") in ("fixed", "off"):
-            color = _hex_color(all_spec.get("color")) if all_spec.get("effect") == "fixed" else (0, 0, 0)
-            try:
-                F.perkey_fill(g.hid, color, g.perkey)
-            except HW_ERRORS as ex:
-                log.warning("%s: per-key lighting failed: %s", g.name, ex)
+        primary = next((z.index for z in g.zones if z.location == "primary"), 0)
+        base = key_base(lighting, primary) if g.perkey else None
         for z in g.zones:
             spec = lighting.get(str(z.index)) or lighting.get("all")
             if not spec:
                 continue
             eff = EFFECTS_BY_NAME.get(spec.get("effect", "fixed"), F.EFFECT_STATIC)
+            color = _hex_color(spec.get("color"))
+            if eff == F.EFFECT_OFF and base and painted and z.index == primary:
+                eff, color = F.EFFECT_STATIC, (0, 0, 0)      # key colours only show on a static zone
             try:
-                F.set_zone_effect(g.hid, z, eff, _hex_color(spec.get("color")),
+                F.set_zone_effect(g.hid, z, eff, color,
                                   int(spec.get("period", 3000)), int(spec.get("brightness", 100)))
             except HW_ERRORS as ex:
                 log.warning("%s: lighting zone %d failed: %s", g.name, z.index, ex)
+        if base:        # after the zones, so that a zone effect can't cover the keys
+            fill = _hex_color(base.get("color")) if base["effect"] == "fixed" else (0, 0, 0)
+            own_logo = any(z.location == "logo" and str(z.index) in lighting for z in g.zones)
+            names = F.perkey_names(g.perkey)
+            colors = {i: _hex_color(painted[names[i]]) if names.get(i) in painted else fill
+                      for i in g.perkey if not (own_logo and i == F.PERKEY_LOGO)}
+            try:
+                F.perkey_paint(g.hid, colors)
+            except HW_ERRORS as ex:
+                log.warning("%s: per-key lighting failed: %s", g.name, ex)
 
     # ------------------------------------------------------------ headsets
     AUDIO = ("sidetone", "eq", "auto_off")
@@ -582,8 +593,11 @@ class Daemon:
                 self.cfg.data["locked_profile"] = nxt
                 self.apply_profile(nxt)
             return
-        if not g or not g.dpi_caps:
-            return
+        if not g or not g.dpi_caps:        # pressed on a keyboard: it means the mouse
+            g = next((d for d in self.mgr.devices.values() if d.dpi_caps), None)
+            if not g:
+                return
+            uid = g.uid
         s = self.cfg.device_settings(self.profile, uid)
         levels = s.get("dpi_levels") or [800]
         idx = self.dpi_index.get(uid, 0)
