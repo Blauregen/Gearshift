@@ -10,6 +10,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton,
                                QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
+from . import pictures
 from .pages import DevicePage, HomePage, ProfilesPage, label
 from .store import Store
 from .theme import QSS
@@ -59,6 +60,11 @@ class MainWindow(QMainWindow):
         self.tray_action.setChecked(self.settings.value("close_to_tray", True, type=bool))
         self.tray_action.toggled.connect(lambda on: self.settings.setValue("close_to_tray", on))
         menu.addSeparator(); menu.addAction(self.tray_action)
+        a = QAction("Show real device pictures (downloads them)", self, checkable=True)
+        a.setChecked(pictures.library().enabled)
+        a.toggled.connect(lambda on: self.settings.setValue("device_pictures", on))
+        a.toggled.connect(pictures.library().set_enabled)
+        menu.addAction(a); self.pictures_action = a
         gear.clicked.connect(lambda: menu.exec(gear.mapToGlobal(gear.rect().bottomLeft())))
         t.addWidget(logo); t.addWidget(brand); t.addStretch(1); t.addWidget(mid); t.addStretch(1); t.addWidget(gear)
         v.addWidget(top)

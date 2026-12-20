@@ -1,5 +1,5 @@
-"""Device illustrations: original, generic designs (not replicas of any product),
-lit with the profile's lighting and clickable for assignments.
+"""Devices as pictures (see pictures.py) or, without one, as original, generic drawings (not
+replicas of any product). Lit with the profile's lighting and clickable for assignments.
 
 Each device is drawn in its own design space (mouse 100x170, keyboard in key
 units, headset 200x170) and scaled into the widget.
@@ -11,10 +11,11 @@ import os
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
+from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
                            QRadialGradient, QTransform)
 from PySide6.QtWidgets import QWidget
 
+from . import pictures
 from .theme import ACCENT, MUTED, TEXT
 from ..config import key_base
 
@@ -190,6 +191,8 @@ class DeviceArt(QWidget):
         self.layout_name = system_layout()
         self.setMinimumSize(160, 160)
         self.setMouseTracking(interactive)
+        self._scaled: dict[int, QPixmap] = {}     # picture at the size it is shown
+        pictures.library().changed.connect(self._picture_changed)
         self._t0 = time.monotonic()
         self._timer = QTimer(self, interval=33)
         self._timer.timeout.connect(self.update)
@@ -202,6 +205,10 @@ class DeviceArt(QWidget):
     def set_device(self, dev: dict):
         self.dev = dev or {}
         self.kind = self.dev.get("kind", self.kind) or "mouse"
+        self._picture_changed()
+
+    def _picture_changed(self):
+        self._scaled.clear()
         self.update()
 
     def set_selectable(self, names):
@@ -307,7 +314,10 @@ class DeviceArt(QWidget):
         p.setRenderHint(QPainter.TextAntialiasing)
         t = time.monotonic() - self._t0
         self.hits, self.anchors = [], {}
-        if self.kind in ("keyboard", "numpad"):
+        views = self._views()
+        if views:
+            self._photo(p, t, views)
+        elif self.kind in ("keyboard", "numpad"):
             self._keyboard(p, t)
         elif self.kind == "headset":
             self._headset(p, t)
@@ -334,6 +344,86 @@ class DeviceArt(QWidget):
         p.save(); p.setPen(Qt.NoPen); p.setBrush(g)
         p.translate(center); p.scale(1, ry / rx); p.translate(-center)
         p.drawEllipse(center, rx, rx); p.restore()
+
+    # ------------------------------------------------------------------ picture
+    def _views(self) -> list[pictures.View]:
+        """The picture's sides to show; none if it lacks the places this page needs to click."""
+        v = pictures.library().views(self.dev)
+        front, side = v.get("front"), v.get("side")
+        if not front:
+            return []
+        if not (self.interactive or self.selectable):
+            return [front]
+        if self.kind in ("keyboard", "numpad"):
+            # most pictures are of US boards: other layouts need the drawing for their extra key
+            needed = {"KEY_ENTER"} if self.layout_name in ("us", "") else {"KEY_ENTER", "KEY_102ND"}
+            return [front] if needed <= front.keys.keys() else []
+        # the side shows the thumb buttons
+        return [x for x in (side, front) if x and x.buttons]
+
+    def _photo(self, p, t, views: list[pictures.View]):
+        kb = self.kind in ("keyboard", "numpad")
+        gap = 0.12 * views[0].size.height()
+        w = sum(v.size.width() for v in views) + gap * (len(views) - 1)
+        h = max(v.size.height() for v in views)
+        base, _ = self._fit(w, h, margin=0.04 if kb else 0.08)
+        lit = bool(self.dev.get("zones") or self.dev.get("perkey"))
+        primary = self.light_for("primary")
+        x, bounds = 0.0, QRectF()
+        for v in views:
+            tr = QTransform.fromTranslate(x, (h - v.size.height()) / 2) * base
+            x += v.size.width() + gap
+            rect = tr.mapRect(QRectF(QPointF(0, 0), v.size))
+            bounds = bounds.united(rect)
+            keys = {n: tr.map(area) for n, area in v.keys.items()}
+            if lit:
+                c = rect.center().x()
+                self._floor(p, QPointF(c, rect.bottom() - rect.height() * 0.03),
+                            min(rect.width() * 0.6, c, self.width() - c), rect.height() * (0.16 if kb else 0.08), primary.color(t, 0.5))
+                # light goes behind the picture, which is see-through where the device lets it out
+                p.setPen(Qt.NoPen)
+                for location, area in v.lights:
+                    p.setBrush(self.light_for(location).color(t)); p.drawPath(tr.map(area))
+                for name, path in keys.items():
+                    pos = abs(path.boundingRect().center().x() - rect.center().x()) / (rect.width() / 2)   # ripple
+                    p.setBrush(self.key_colors.get(name) or primary.color(t, pos)); p.drawPath(path)
+            p.drawPixmap(rect.topLeft(), self._scaled_to(v.pixmap, rect))
+            for name, path in keys.items():
+                self._photo_key(p, name, path)
+            for number, pt in v.buttons.items():
+                name = None if kb else pictures.button_name(number, self.dev)
+                if name and name not in self.anchors:
+                    self.anchors[name] = at = tr.map(pt)
+                    hit = QPainterPath(); hit.addEllipse(at, 16, 16)
+                    self.hits.append((name, hit))
+        if not kb:
+            for name, pt in self.anchors.items():
+                self._marker(p, pt, name, 2.2)
+            self._callouts(p, bounds)
+
+    def _scaled_to(self, pixmap: QPixmap, rect: QRectF) -> QPixmap:
+        """Scaled once per size: animated lighting repaints 30 times a second."""
+        dpr = self.devicePixelRatioF()
+        size = (rect.size() * dpr).toSize()
+        pm = self._scaled.get(pixmap.cacheKey())
+        if pm is None or pm.size() != size:
+            pm = pixmap.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(dpr)
+            self._scaled[pixmap.cacheKey()] = pm
+        return pm
+
+    def _photo_key(self, p, name: str, path: QPainterPath):
+        if name in self.selection or name in (self.selected, self._hover):
+            color = QColor("#FFFFFF" if name in self.selection else ACCENT)
+            fill = QColor(color); fill.setAlpha(50)
+            p.setPen(QPen(color, 2)); p.setBrush(fill); p.drawPath(path)
+        r = path.boundingRect()
+        if name in self.marked:
+            d = r.width() * 0.09 if r.width() < r.height() * 1.5 else r.height() * 0.09
+            p.setPen(Qt.NoPen); p.setBrush(QColor(ACCENT))
+            p.drawEllipse(r.topRight() + QPointF(-2 * d, 2 * d), max(2.5, d), max(2.5, d))
+        self.hits.append((name, path))
+        self.anchors[name] = r.center()
 
     def _shadow(self, p, rect: QRectF):
         g = QRadialGradient(rect.center(), rect.width() / 2)

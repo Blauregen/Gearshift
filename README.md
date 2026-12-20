@@ -31,9 +31,9 @@ app with a G Hub-style interface.
 - **Lighting:** fixed, breathing, colour cycle, pulse and ripple, per zone. On per-key
   keyboards, click, Ctrl+click or drag over keys on the Lighting page to give them their own
   color, over a *Fixed* or *Off* background. *Device default* leaves the device's own lighting alone.
-- **Device illustrations** lit live with your lighting (breathing, cycle and ripple animate),
-  with a full ISO/ANSI keyboard layout in your language. In Assignments, click a key or button
-  on the drawing to select it.
+- **Pictures of your devices** in their own color, lit live with your lighting (breathing,
+  cycle and ripple animate). Click a key or button on the picture to select it. They are
+  [downloaded once](#device-pictures); without a picture, Gearshift draws the device.
 - **Battery** level for wireless devices.
 - **Headsets:** sidetone, equalizer (with presets) and auto power-off, per profile, plus
   lighting and battery. Each starts at *Headset default*, which leaves the headset's own
@@ -134,6 +134,18 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
 - No compiled dependencies: Gearshift talks to evdev and uinput directly, so it installs
   on immutable distros without a compiler.
 
+## Device pictures
+
+The pictures are Logitech's G HUB artwork, so Gearshift doesn't include them. The first time
+it sees a device, the window downloads that model's picture from `assets.openlogi.org`, a
+mirror run by the [OpenLogi](https://github.com/AprilNEA/OpenLogi) project, and keeps it in
+`~/.cache/gearshift/pictures`. The server sees your IP address and which model's files are
+requested, nothing else. To stop this, switch off *Show real device pictures* in the gear menu.
+
+Gearshift draws the device itself when the model has no picture, and on the Lighting and
+Assignments pages when the picture doesn't show where the keys are or lacks the extra key of
+your ISO layout. The legends in a picture may be for another country than your keyboard's.
+
 ## Troubleshooting
 
 ```bash
@@ -156,6 +168,9 @@ for that once). Contributions are very welcome, see [CONTRIBUTING.md](CONTRIBUTI
 The HID++ protocol work stands on the shoulders of [Solaar](https://github.com/pwr-Solaar/Solaar),
 [libratbag](https://github.com/libratbag/libratbag) and, for headsets,
 [HeadsetControl](https://github.com/Sapd/HeadsetControl), which documented much of it in the open.
+
+Device pictures are © Logitech and come from [OpenLogi](https://github.com/AprilNEA/OpenLogi)'s
+asset mirror; they are not part of this repository or its license.
 
 ## License
 
