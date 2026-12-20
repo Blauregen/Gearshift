@@ -1,9 +1,13 @@
-# Gearshift: give the logged-in user access to Logitech devices (no root needed).
+# Gearshift: give the logged-in user access to Logitech devices and SteelSeries headsets
+# (no root needed).
 
 # HID++ over USB (wired devices and Lightspeed/Unifying/Bolt receivers)
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
 # HID++ over Bluetooth
 SUBSYSTEM=="hidraw", KERNELS=="0005:046D:*", TAG+="uaccess"
+
+# SteelSeries Arctis Nova Pro Wireless (and Wireless X) base station
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1038", ATTRS{idProduct}=="12e0|12e5|225d", TAG+="uaccess"
 
 # Input event nodes of Logitech devices (button assignments grab these)
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", TAG+="uaccess"

@@ -6,9 +6,11 @@ app with a G Hub-style interface.
 
 ![A game comes to the front and Gearshift switches profiles by itself](docs/demo.gif)
 
+Also supports the **SteelSeries Arctis Nova Pro Wireless** headset (see below).
+
 > Gearshift is an independent community project. It is not affiliated with, endorsed by
-> or supported by Logitech. Logitech, Logitech G, G HUB and LIGHTSPEED are trademarks of
-> Logitech.
+> or supported by Logitech or SteelSeries. Logitech, Logitech G, G HUB and LIGHTSPEED are
+> trademarks of Logitech. SteelSeries, Arctis and Sonar are trademarks of SteelSeries.
 
 ## Features
 
@@ -42,6 +44,13 @@ app with a G Hub-style interface.
   such as the G533, G535, G633, G635, G733, G933, G935 and PRO X Wireless. Headsets whose own
   equalizer doesn't change the sound (the G733: G Hub runs its EQ on the PC) get a 10-band
   software equalizer through PipeWire instead.
+- **SteelSeries Arctis Nova Pro Wireless** (and Wireless X): battery of the headset and of the
+  spare battery in the base station, sidetone (off/low/medium/high), noise cancelling and
+  transparency (with its level), the base station's 10-band equalizer, auto power-off, and the
+  **ChatMix dial**: Gearshift adds two outputs, *Game* and *Chat*, that play into the headset,
+  and the dial balances them (needs PipeWire). Like on Logitech headsets, each setting starts at
+  *Headset default* and Gearshift changes nothing you haven't set. New and not tested on real
+  hardware yet.
 - Works on **Wayland and X11**: buttons are remapped below the compositor (evdev/uinput).
 - **Tray icon:** closing the window keeps Gearshift in the tray, where you can open or quit
   it (turn this off in the gear menu). `gearshift --hidden` starts straight into the tray.
@@ -86,7 +95,8 @@ Moving from the old Arch package? Run `sudo pacman -Rns gearshift` first. Your p
 
 Then unplug and replug your receivers once and open **Gearshift** from your app menu.
 Don't run Solaar, Piper/ratbagd or OpenRGB on the same devices at the same time: two tools
-controlling one device fight each other.
+controlling one device fight each other. For the Arctis Nova Pro, the same goes for
+HeadsetControl, arctis-sound-manager and nova-chatmix.
 
 ## How profiles know which app is in front
 
@@ -126,6 +136,13 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
   install) that the service starts as an output called "&lt;headset&gt; (Gearshift EQ)", playing
   into the headset. If the headset was your default output, the EQ output becomes the default
   while it runs, and the headset is made the default again when it stops.
+- The Arctis Nova Pro's base station has its own protocol (USB interface 4, vendor
+  `1038`), next to HID++. Gearshift only reads it to find the headset, and never sends the
+  base station's "save" command, so nothing it sets is stored in the base station. With
+  ChatMix on, the dial reports its position instead of changing the volume, and two
+  `pw-loopback` processes provide the Game and Chat outputs; switching ChatMix off (or
+  stopping the service) makes the dial a volume knob again and makes the headset the default
+  output again.
 - After an update the service restarts itself with the new code within about 20 seconds
   (`install.sh` restarts it right away). A window left in the tray offers a restart.
 - Mouse buttons the firmware doesn't send to Linux in host mode are found by reading the
@@ -172,6 +189,11 @@ for that once). Contributions are very welcome, see [CONTRIBUTING.md](CONTRIBUTI
 The HID++ protocol work stands on the shoulders of [Solaar](https://github.com/pwr-Solaar/Solaar),
 [libratbag](https://github.com/libratbag/libratbag) and, for headsets,
 [HeadsetControl](https://github.com/Sapd/HeadsetControl), which documented much of it in the open.
+
+The Arctis Nova Pro Wireless protocol comes from HeadsetControl,
+[arctis-sound-manager](https://pypi.org/project/arctis-sound-manager/) (both GPL-3.0) and
+[nova-chatmix-linux](https://github.com/Dymstro/nova-chatmix-linux) (0BSD), whose authors
+worked it out first. Thank you.
 
 Device pictures are © Logitech and come from [OpenLogi](https://github.com/AprilNEA/OpenLogi)'s
 asset mirror; they are not part of this repository or its license.
