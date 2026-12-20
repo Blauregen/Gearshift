@@ -64,6 +64,7 @@ class Daemon:
         self.battery: dict[str, dict] = {}
         self.charge_start: dict[str, tuple] = {}  # uid -> (monotonic time, % at plug-in or None)
         self.unplugged: dict[str, tuple] = {}     # uid -> (monotonic time, % estimated then)
+        self.settle_mv: dict[str, list] = {}      # uid -> [(time, mV)] since unplugging
         self.gkey_state: dict[str, int] = {}
         self.mbank: dict[str, int] = {}                    # active M-key bank per keyboard (1 = M1)
         self.gkey_held: dict[tuple[str, int], str] = {}    # G-key bit -> name it was pressed under
@@ -683,11 +684,32 @@ class Daemon:
 
     # Mice that only tell their voltage (0x1001, e.g. G502 LIGHTSPEED): on the cable the
     # charger holds the voltage at ~4.2 V within a minute, whatever the charge, and for some
-    # minutes after unplugging it reads too high too. So while charging, the level is the
-    # one from before plugging in plus CHARGE_RATE per minute, and after unplugging that
-    # estimate stays the ceiling until the voltage has settled.
+    # minutes after unplugging it reads too high and sinks back. So while charging, the
+    # level is the one from before plugging in plus CHARGE_RATE per minute, and after
+    # unplugging that estimate holds until the voltage has stopped sinking: over the last
+    # SETTLE_WINDOW seconds it fell by no more than SETTLE_MV (ordinary use takes well under
+    # 1 mV a minute). SETTLE_MAX is a safety net for a reading that never calms down.
     CHARGE_RATE = 0.8           # % per minute: empty to full in a bit over two hours
-    SETTLE_S = 600              # seconds the voltage needs after unplugging
+    SETTLE_WINDOW = 120
+    SETTLE_MV = 3
+    SETTLE_MAX = 1800
+
+    def _settled(self, uid: str, now: float, mv: int, since: float) -> bool:
+        """Has the voltage stopped sinking since the cable came out? Each check is the mean
+        of the last three readings, so one noisy reading neither settles nor holds it."""
+        hist = self.settle_mv.setdefault(uid, [])
+        hist.append((now, mv))
+        while hist and hist[0][0] < now - self.SETTLE_WINDOW - 60:
+            hist.pop(0)
+        if now - since >= self.SETTLE_MAX:
+            return True
+        if now - since < self.SETTLE_WINDOW:
+            return False
+        old = [v for t, v in hist if t <= now - self.SETTLE_WINDOW][-3:]
+        new = [v for t, v in hist][-3:]
+        if not old:
+            return False
+        return sum(old) / len(old) - sum(new) / len(new) <= self.SETTLE_MV
 
     def _set_battery(self, g: GDevice, b) -> None:
         """Store a battery reading, from a poll or from the device's own event."""
@@ -703,6 +725,7 @@ class Daemon:
             pct = None if start is None else min(99, int(start + (now - t0) / 60 * self.CHARGE_RATE))
         elif b.from_voltage:
             if g.uid in self.charge_start:              # just unplugged, or just full
+                self.settle_mv.pop(g.uid, None)
                 t0, start = self.charge_start.pop(g.uid)
                 est = 100 if (b.full or (old and old["full"])) else (old or {}).get("percent")
                 self.unplugged[g.uid] = (now, est)
@@ -710,11 +733,12 @@ class Daemon:
                 self.unplugged[g.uid] = (now, 100)
             elif g.uid in self.unplugged:
                 since, est = self.unplugged[g.uid]
-                if now - since < self.SETTLE_S:
-                    if est is not None:
-                        pct = min(pct, est)
-                else:
+                if b.mv is None or self._settled(g.uid, now, b.mv, since):
                     del self.unplugged[g.uid]           # settled: the voltage is right again
+                    self.settle_mv.pop(g.uid, None)
+                    log.info("%s: battery voltage settled after %d s", g.name, now - since)
+                elif est is not None:
+                    pct = min(pct, est)
             elif old and not old["charging"] and not old["full"] and old["percent"] is not None:
                 pct = min(pct, old["percent"])          # noise: on battery it only goes down
         new = {"percent": pct, "charging": b.charging, "full": b.full}

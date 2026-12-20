@@ -74,7 +74,7 @@ def test_plugging_in_is_seen_and_the_level_climbs_with_time(monkeypatch, tmp_pat
     assert dm.battery[g.uid] == {"percent": 100, "charging": False, "full": True}
 
 
-def test_after_unplugging_the_estimate_holds_until_the_voltage_settles(monkeypatch, tmp_path):
+def unplugged_at_57(monkeypatch, tmp_path):
     dm, fake, g = mouse_daemon(monkeypatch, tmp_path)
     clock = Clock(monkeypatch)
     fake.mv = 3841
@@ -84,17 +84,35 @@ def test_after_unplugging_the_estimate_holds_until_the_voltage_settles(monkeypat
     clock.t += 120
     dm._poll_battery()
     assert dm.battery[g.uid]["percent"] == 57
-    fake.mv, fake.flags = 3921, 0x00                            # cable out: reads "70 %"
-    dm._poll_battery()
-    assert dm.battery[g.uid] == {"percent": 57, "charging": False, "full": False}
-    clock.t += 300
-    fake.mv = 3899                                              # still "66 %"
-    dm._poll_battery()
-    assert dm.battery[g.uid]["percent"] == 57
-    clock.t += 400                                              # settled: trust the voltage
-    fake.mv = 3850
-    dm._poll_battery()
-    assert dm.battery[g.uid]["percent"] == 58
+    fake.flags = 0x00
+    return dm, fake, g, clock
+
+
+def test_after_unplugging_the_estimate_holds_until_the_voltage_stops_sinking(monkeypatch, tmp_path):
+    dm, fake, g, clock = unplugged_at_57(monkeypatch, tmp_path)
+    # sinks fast, then slower and slower (shaped like the real log: 3921, 3902, 3899 ...)
+    for mv in (3921, 3910, 3902, 3899, 3896, 3893, 3891, 3889, 3887, 3886, 3885, 3884,
+               3884, 3883, 3883, 3882, 3882, 3882, 3881, 3881, 3881, 3881, 3881):
+        fake.mv = mv
+        dm._poll_battery(only_voltage=True)
+        if mv > 3884:
+            assert dm.battery[g.uid] == {"percent": 57, "charging": False, "full": False}, mv
+        clock.t += 30
+    assert g.uid not in dm.unplugged                            # settled: the voltage again
+    assert dm.battery[g.uid]["percent"] == F._voltage_to_percent(3881)
+
+
+def test_a_voltage_that_never_settles_is_trusted_after_half_an_hour(monkeypatch, tmp_path):
+    dm, fake, g, clock = unplugged_at_57(monkeypatch, tmp_path)
+    fake.mv = 4000
+    for _ in range(40):
+        dm._poll_battery(only_voltage=True)
+        assert dm.battery[g.uid]["percent"] == 57
+        fake.mv -= 2
+        clock.t += 30
+    clock.t += 1800
+    dm._poll_battery(only_voltage=True)
+    assert dm.battery[g.uid]["percent"] == F._voltage_to_percent(fake.mv)
 
 
 def test_already_charging_at_start(monkeypatch, tmp_path):
