@@ -152,7 +152,7 @@ def test_config_files():
     spatial = MX.config("game", HEADSET, None, 1.0, sp)
     assert "audio.position = [ FL FR FC LFE RL RR SL SR ]" in spatial and "Game (Gearshift, 7.1)" in spatial
     # 16 speaker->ear paths + 12 reflections; their shelves and dampers, and both ears' EQ
-    assert spatial.count("label = delay") == 16 + 12 and spatial.count("label = bq_raw") == 16 + 12 + 20
+    assert spatial.count("label = delay") == 16 + 12 and spatial.count("label = bq_raw") == 16 + 12 + 4 + 20
     # pw-cli only takes about 1 KiB per value: the controls go in parts
     parts = MX.props_params(None, 0.5, sp)
     assert len(parts) > 1 and all(len(p) < 1000 for p in parts) and parts[-1].endswith('"volR:Gain 1" 0.5 ] }')
@@ -170,18 +170,32 @@ def test_spatial_model():
     # far ear: later and duller than the near one; sides later than the front; rear duller
     assert MX.ear_path("FL", "L", sp)[0] == 0 and MX.ear_path("FL", "R", sp)[0] > 0
     assert MX.ear_path("SL", "R", sp)[0] > MX.ear_path("FL", "R", sp)[0]
-    assert MX.ear_path("RL", "L", sp)[1] < MX.ear_path("FL", "L", sp)[1]
+    hf = lambda spk, ear, s=sp: abs(MX._at(MX.ear_path(spk, ear, s)[1], 8000))
+    assert hf("RL", "L") < hf("FL", "L") and hf("FL", "R") < 0.2 * hf("FL", "L")
     # speaker positions move the sound: wider front speakers reach the far ear later
     wide = dict(sp, front=60)
     assert MX.ear_path("FL", "R", wide)[0] > MX.ear_path("FL", "R", sp)[0]
-    # immersion softens the head shadow and brings in the room
+    # immersion: more of each speaker on the far ear, and the room
     imm = dict(sp, immersion=100)
-    assert MX.ear_path("SL", "R", imm)[1] > MX.ear_path("SL", "R", sp)[1]
+    assert MX.ear_path("SL", "R", imm)[2] > MX.ear_path("SL", "R", sp)[2]
     assert abs(MX.spatial_controls(imm)["roomL:Gain 2"]) > abs(MX.spatial_controls(sp)["roomL:Gain 2"])
     # distance: quieter direct sound, later reflections
     far = dict(sp, distance=100)
     assert MX.spatial_controls(far)["roomL:Gain 1"] < 1 and \
         MX.spatial_controls(far)["tL0:Delay (s)"] > MX.spatial_controls(sp)["tL0:Delay (s)"]
+    # a centred stereo sound keeps its tone (within 3 dB from 60 Hz to 16 kHz, no comb notch)
+    for s in (sp, imm, far, dict(sp, front=60)):
+        ctl = MX.spatial_controls(s)
+        def centre(f):
+            y = sum(ctl[f"mixL:Gain {k + 1}"] * MX._at(ctl[f"s{spk}L"], f) *
+                    MX.cmath.exp(-2j * MX.math.pi * f * ctl[f"d{spk}L:Delay (s)"])
+                    for k, spk in enumerate(MX.SPEAKERS) if spk in ("FL", "FR"))
+            return 20 * MX.math.log10(abs(y * MX._at(ctl["tcL"], f) * MX._at(ctl["tpL"], f)))
+        lv = [centre(60 * 1.2 ** i) for i in range(31)]
+        assert max(lv) - min(lv) < 3 and max(lv) < 2, (s, lv)
+    # the room stays well below the direct sound, even at full Immersion and Far
+    assert MX.reflection_level(dict(sp, immersion=100, distance=100)) <= -9
+    assert MX.reflection_level(sp) <= -28
     # speaker mode: no head delays, plain panning
     spk = dict(sp, mode="speaker")
     assert MX.ear_path("SL", "R", spk)[0] == 0 and MX.ear_path("FL", "L", spk)[2] > MX.ear_path("FL", "R", spk)[2]

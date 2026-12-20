@@ -223,60 +223,133 @@ def azimuth(speaker: str, sp: dict) -> float:
     return side * sp[key] if side else 0.0
 
 
-def ear_path(speaker: str, ear: str, sp: dict | None = None) -> tuple[float, float, float]:
-    """(delay s, high-shelf dB, gain) from a speaker to an ear.
-    Headphones: a spherical head (Woodworth ITD), shadow on the far side, the pinna dulling
-    sounds from behind. Speakers: plain panning, the room does the rest.
-    Distance dulls everything a little; immersion softens the head shadow."""
+def _first_order(alpha: float, freq: float, rate: int = RATE) -> tuple:
+    """(b0, b1, a1) of (alpha*s + w) / (s + w): 1 at low frequencies, alpha at high ones,
+    turning at freq (bilinear, prewarped)."""
+    w = 2 * math.pi * freq
+    k = w / math.tan(w / (2 * rate))
+    n = k + w
+    return ((alpha * k + w) / n, (w - alpha * k) / n, (w - k) / n)
+
+
+def _cascade(*stages) -> tuple:
+    """Biquad (b0, b1, b2, a1, a2) of up to two first-order stages in a row."""
+    (b0, b1, a1), (c0, c1, d1) = (list(stages) + [(1.0, 0.0, 0.0)])[:2]
+    return tuple(round(v, 9) for v in (b0 * c0, b0 * c1 + b1 * c0, b1 * c1, a1 + d1, a1 * d1))
+
+
+SHADOW_HZ = 700.0      # above this the head blocks the far ear (bs2b-like crossfeed corner)
+REAR_HZ = 3000.0       # the pinna dulls sounds from behind above this
+
+
+def crossfeed(sp: dict, az: float) -> float:
+    """How much of a speaker the far ear hears at low frequencies: more with Immersion,
+    less the more the speaker is to the side."""
+    base = 0.5 + 0.35 * sp["immersion"] / 100
+    return base * (1 - 0.45 * abs(math.sin(math.radians(az))))
+
+
+def ear_path(speaker: str, ear: str, sp: dict | None = None) -> tuple[float, tuple, float]:
+    """(delay s, biquad, gain) from a virtual speaker to an ear.
+    Headphones: the near ear hears the speaker as it is; the far ear hears it later (Woodworth
+    ITD) and only below ~700 Hz, like real speakers in a room heard by a real head. Rear
+    speakers lose some treble on both ears. Speakers: plain panning, the room does the rest.
+    The ear's timbre filter (comp) keeps a stereo mix as bright as without spatial audio."""
     sp = sp or spatial_settings({"spatial": True})
-    imm, dist = sp["immersion"] / 100, sp["distance"] / 100
-    air = -3.0 * dist
+    flat = (1.0, 0.0, 0.0)
+    if speaker in ("LFE", "FC") and sp["mode"] == "headphone":
+        # heard the same on both ears: undo the timbre filter, then -3 dB (LFE quieter)
+        lift = 1 + comp_amount(sp)
+        c = _first_order(1 / lift, SHADOW_HZ)
+        g = (0.5 if speaker == "LFE" else 0.71) * lift
+        return 0.0, _cascade(c), round(g, 4)
     if speaker == "LFE":
-        return 0.0, 0.0, 0.3
+        return 0.0, _cascade(flat), 0.35
     az = azimuth(speaker, sp)
     behind = abs(az) > 90
+    rear = _first_order(10 ** (-4 / 20), REAR_HZ) if behind else flat
     if sp["mode"] == "speaker":
+        if speaker == "FC":
+            return 0.0, _cascade(flat), 0.5
         pan = math.sin(math.radians(az)) * (1 if ear == "L" else -1)
-        g = math.sqrt((1 + pan) / 2) * (0.8 if behind else 1.0)
-        return 0.0, air + (-2.0 if behind else 0.0), round(g * 0.7, 4)
-    if speaker == "FC":
-        return 0.0, air, 0.45
+        return 0.0, _cascade(rear), round(math.sqrt((1 + pan) / 2) * 0.7, 4)
     theta = math.radians(az if ear == "L" else -az)        # > 0: on this ear's side
-    lateral = abs(math.sin(theta))
-    shelf = air + (-4.0 if behind else 0.0)
     if theta >= 0:
-        delay, g = 0.0, 1.0
-    else:
-        t = abs(theta) if abs(theta) <= math.pi / 2 else math.pi - abs(theta)
-        delay = HEAD / SOUND * (t + math.sin(t))
-        shelf -= 9.0 * lateral * (1 - 0.5 * imm)
-        g = 1.0 - 0.25 * lateral * (1 - 0.5 * imm)
-    return round(delay, 6), round(shelf, 3), round(g * 0.7, 4)
+        return 0.0, _cascade(rear), 1.0
+    t = abs(theta) if abs(theta) <= math.pi / 2 else math.pi - abs(theta)
+    delay = HEAD / SOUND * (t + math.sin(t))
+    shadow = _first_order(0.12, SHADOW_HZ)
+    return round(delay, 6), _cascade(shadow, rear), round(crossfeed(sp, az), 4)
 
 
-def _shelf(db: float):
-    return biquad({"type": "highshelf", "freq": 1800.0, "gain": db, "q": 0.7, "on": True})
+def comp_amount(sp: dict) -> float:
+    """Half the front pair's crossfeed: the timbre filter takes back that much bass, halfway
+    between what a centred sound and a hard-panned one would need."""
+    return crossfeed(sp, sp["front"]) / 2 if sp["mode"] == "headphone" else 0.0
 
 
-DAMP = biquad({"type": "highshelf", "freq": 3000.0, "gain": -8.0, "q": 0.7, "on": True})
+def timbre(sp: dict) -> tuple:
+    """Per-ear filter after the mix: (s + w) / (s + w(1+c)), the inverse of the bass that the
+    crossfeed adds, so music keeps its balance instead of sounding muffled."""
+    c = comp_amount(sp)
+    b0, b1, a1 = _first_order(1 + c, SHADOW_HZ * (1 + c))
+    return _cascade((b0 / (1 + c), b1 / (1 + c), a1))
+
+
+def _at(c: tuple, f: float, rate: int = RATE) -> complex:
+    b0, b1, b2, a1, a2 = c
+    z = cmath.exp(-2j * math.pi * f / rate)
+    return (b0 + b1 * z + b2 * z * z) / (1 + a1 * z + a2 * z * z)
+
+
+def presence(sp: dict) -> tuple:
+    """Per-ear peak that fills the dip a centred sound gets where the far ear's delayed copy
+    arrives out of phase (around 1 kHz for speakers at 30 degrees)."""
+    if sp["mode"] != "headphone":
+        return biquad({"type": "peaking", "freq": 1000.0, "gain": 0.0, "q": 0.8, "on": True})
+    tc = timbre(sp)
+
+    def centre(f):
+        y = 0
+        for spk in ("FL", "FR"):
+            d, c, g = ear_path(spk, "L", sp)
+            y += g * _at(c, f) * cmath.exp(-2j * math.pi * f * d)
+        return abs(y * _at(tc, f))
+    grid = [300 * 10 ** (i / 40) for i in range(41)]
+    f0 = min(grid, key=centre)
+    ref = sum(centre(f) for f in (6000, 8000, 10000)) / 3
+    db = max(0.0, min(6.0, 20 * math.log10(ref / centre(f0))))
+    return biquad({"type": "peaking", "freq": round(f0, 1), "gain": round(db * 0.8, 2), "q": 0.8, "on": True})
+
+
+DAMP = biquad({"type": "highshelf", "freq": 4000.0, "gain": -5.0, "q": 0.7, "on": True})
+
+
+def reflection_level(sp: dict) -> float:
+    """All early reflections together, in dB below the direct sound. Performance is nearly
+    dry; full Immersion and Far stay a room, not an echo."""
+    return -30.0 + 14.0 * sp["immersion"] / 100 + 6.0 * sp["distance"] / 100
 
 
 def spatial_controls(sp: dict) -> dict:
     """Every live control of the spatial part: name -> value (biquads: their 5 coefficients)."""
-    imm, dist = sp["immersion"] / 100, sp["distance"] / 100
+    dist = sp["distance"] / 100
     out = {}
     for k, spk in enumerate(SPEAKERS):
         for ear in "LR":
-            delay, shelf, g = ear_path(spk, ear, sp)
+            delay, coeffs, g = ear_path(spk, ear, sp)
             out[f"d{spk}{ear}:Delay (s)"] = delay
-            out[f"s{spk}{ear}"] = _shelf(shelf)
+            out[f"s{spk}{ear}"] = coeffs
             out[f"mix{ear}:Gain {k + 1}"] = g
-    refl = (0.04 + 0.30 * imm) * (0.7 + 0.6 * dist)
+    weights = [1 / (1 + 0.3 * k) for k in range(len(REFLECTIONS))]
+    total = 10 ** (reflection_level(sp) / 20) / math.sqrt(sum(w * w for w in weights))
     for ear in "LR":
-        out[f"room{ear}:Gain 1"] = round(1 - 0.35 * dist, 4)
+        out[f"room{ear}:Gain 1"] = round(0.9 * (1 - 0.15 * dist), 4)
+        out[f"tc{ear}"] = timbre(sp)
+        out[f"tp{ear}"] = presence(sp)
         for k, (ms, _cross, sign) in enumerate(REFLECTIONS):
             out[f"t{ear}{k}:Delay (s)"] = round(ms / 1000 * (0.6 + 0.8 * dist), 6)
-            out[f"room{ear}:Gain {k + 2}"] = round(sign * refl / (1 + 0.25 * k), 4)
+            out[f"room{ear}:Gain {k + 2}"] = round(sign * total * weights[k], 5)
     return out
 
 
@@ -380,9 +453,12 @@ def graph(eq, vol: float, sp: dict | None) -> str:
                 links += [f'{{ output = "m{other if cross else ear}:Out" input = "t{ear}{k}:In" }}',
                           f'{{ output = "t{ear}{k}:Out" input = "h{ear}{k}:In" }}',
                           f'{{ output = "h{ear}{k}:Out" input = "room{ear}:In {k + 2}" }}']
+            nodes += [_raw(f"tc{ear}", ctl[f"tc{ear}"]), _raw(f"tp{ear}", ctl[f"tp{ear}"])]
             nodes += [_raw(f"eq{ear}{i}", c) for i, c in enumerate(coeffs)]
             nodes.append(f'{{ type = builtin name = vol{ear} label = mixer control = {{ "Gain 1" = {vol} }} }}')
-            links.append(f'{{ output = "room{ear}:Out" input = "eq{ear}0:In" }}')
+            links += [f'{{ output = "room{ear}:Out" input = "tc{ear}:In" }}',
+                      f'{{ output = "tc{ear}:Out" input = "tp{ear}:In" }}',
+                      f'{{ output = "tp{ear}:Out" input = "eq{ear}0:In" }}']
             links += [f'{{ output = "eq{ear}{i}:Out" input = "eq{ear}{i + 1}:In" }}' for i in range(last)]
             links.append(f'{{ output = "eq{ear}{last}:Out" input = "vol{ear}:In 1" }}')
         inputs = " ".join(f'"c{spk}:In"' for spk in SPEAKERS)

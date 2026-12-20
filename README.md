@@ -160,9 +160,10 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
 - The mixer runs one small PipeWire process per channel: a filter-chain (PipeWire's own
   filters, nothing extra to install) that plays into the channel's device (*Same as Master* /
   *Default output* = your default output from before). Gearshift computes the equalizer's filter
-  coefficients itself, so every EQ change is live. Spatial audio is a simple head model
-  (the far ear hears each speaker a little later and duller, rear speakers are duller still)
-  plus a few early reflections for Immersion, not an HRTF. Tuning it is live; switching it on
+  coefficients itself, so every EQ change is live. Spatial audio is a simple head model, not an HRTF:
+  the far ear hears each speaker a little later and only its low end, rear speakers lose some
+  treble, and a timbre filter keeps stereo music as bright as without it. Immersion and Distance
+  add a few quiet early reflections (at most 9 dB below the direct sound). Tuning it is live; switching it on
   or off or changing a channel's device restarts only that channel. While the mixer
   runs, Game is the default output and Mic (Gearshift) the default input; apps are sent to
   their channel the way pavucontrol moves them (the `target.object` metadata, so it needs
