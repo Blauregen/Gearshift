@@ -256,6 +256,6 @@ _library: Pictures | None = None
 def library() -> Pictures:
     global _library
     if _library is None:
-        on = QSettings("gearshift", "gearshift").value("device_pictures", True, type=bool)
+        on = QSettings("gearshift", "gearshift").value("device_pictures", False, type=bool)   # opt-in, see app.set_pictures
         _library = Pictures(enabled=on)
     return _library

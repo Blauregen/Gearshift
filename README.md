@@ -32,8 +32,9 @@ app with a G Hub-style interface.
   keyboards, click, Ctrl+click or drag over keys on the Lighting page to give them their own
   color, over a *Fixed* or *Off* background. *Device default* leaves the device's own lighting alone.
 - **Pictures of your devices** in their own color, lit live with your lighting (breathing,
-  cycle and ripple animate). Click a key or button on the picture to select it. They are
-  [downloaded once](#device-pictures); without a picture, Gearshift draws the device.
+  cycle and ripple animate). Click a key or button on the picture to select it. Off by
+  default: they are Logitech's artwork, [downloaded](#device-pictures) only if you switch them
+  on. Otherwise Gearshift draws the device.
 - **Battery** level for wireless devices.
 - **Headsets:** sidetone, equalizer (with presets) and auto power-off, per profile, plus
   lighting and battery. Each starts at *Headset default*, which leaves the headset's own
@@ -136,11 +137,14 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
 
 ## Device pictures
 
-The pictures are Logitech's G HUB artwork, so Gearshift doesn't include them. The first time
-it sees a device, the window downloads that model's picture from `assets.openlogi.org`, a
-mirror run by the [OpenLogi](https://github.com/AprilNEA/OpenLogi) project, and keeps it in
+The pictures are Logitech's copyrighted G HUB artwork. Gearshift doesn't include them and has
+no license to them, so they are **off by default**. If you switch on *Show real device
+pictures* in the gear menu, Gearshift first shows a warning; once you agree, the window
+downloads each connected model's picture from `assets.openlogi.org`, an unofficial mirror run
+by the [OpenLogi](https://github.com/AprilNEA/OpenLogi) project, and keeps it in
 `~/.cache/gearshift/pictures`. The server sees your IP address and which model's files are
-requested, nothing else. To stop this, switch off *Show real device pictures* in the gear menu.
+requested, nothing else. Whether you may download and use the pictures is your own
+responsibility. Switch the option off again to stop the downloads.
 
 Gearshift draws the device itself when the model has no picture, and on the Lighting and
 Assignments pages when the picture doesn't show where the keys are or lacks the extra key of
