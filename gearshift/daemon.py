@@ -62,6 +62,7 @@ class Daemon:
         self.dpi_index: dict[str, int] = {}
         self.dpi_shift_on: dict[str, bool] = {}
         self.battery: dict[str, dict] = {}
+        self.charge_lift: dict[str, tuple] = {}  # uid -> (mV the charger adds, mV at plug-in)
         self.gkey_state: dict[str, int] = {}
         self.mbank: dict[str, int] = {}                    # active M-key bank per keyboard (1 = M1)
         self.gkey_held: dict[tuple[str, int], str] = {}    # G-key bit -> name it was pressed under
@@ -677,19 +678,45 @@ class Daemon:
             elif b:
                 self._set_battery(g, b)
 
+    # While charging, the voltage a mouse reports is lifted by the charger (current x internal
+    # resistance), so a level read straight from it jumps from 20 % to ~90 % on plugging in.
+    # When the cable goes in we take that lift as the jump from the last level on battery.
+    # The lift fades as the cell nears the charger's end voltage (the current drops), so it
+    # is scaled down linearly to nothing at CHARGE_END_MV.
+    CHARGE_LIFT_GUESS = 120     # mV, when the mouse was already on the cable at start
+    CHARGE_LIFT_MAX = 400
+    CHARGE_END_MV = 4200
+
     def _set_battery(self, g: GDevice, b) -> None:
-        """Store a battery reading, from a poll or from the device's own event. A level
-        worked out from the voltage means nothing while charging (the charger lifts the
-        voltage, so an empty mouse reads ~90 %): show no number then. While discharging it
-        only goes down, so the noise in the voltage doesn't make it flicker up and down."""
+        """Store a battery reading, from a poll or from the device's own event. Levels worked
+        out from the voltage only go down on battery and only go up while charging, so the
+        noise in the voltage doesn't make them flicker."""
+        old = self.battery.get(g.uid)
         pct = b.percent
-        if b.from_voltage and b.charging:
-            pct = None
-        elif b.from_voltage and not b.full:
-            old = self.battery.get(g.uid)
-            if old and not old["charging"] and not old["full"] and old["percent"] is not None:
+        if b.from_voltage and b.charging and b.mv is not None:
+            if old and old["charging"] and g.uid in self.charge_lift:
+                lift, start = self.charge_lift[g.uid]
+            else:
+                if old and not old["charging"] and old["percent"] is not None:
+                    lift = b.mv - F.percent_to_voltage(old["percent"])
+                else:
+                    lift = self.CHARGE_LIFT_GUESS
+                lift, start = max(0, min(lift, self.CHARGE_LIFT_MAX)), b.mv
+                self.charge_lift[g.uid] = (lift, start)
+            left = max(0, self.CHARGE_END_MV - b.mv) / max(1, self.CHARGE_END_MV - start)
+            pct = min(F._voltage_to_percent(round(b.mv - lift * min(1, left))), 99)  # 100: when full
+            if old and old["percent"] is not None and not old["full"] and old["charging"]:
+                pct = max(pct, old["percent"])
+        else:
+            self.charge_lift.pop(g.uid, None)
+            if b.from_voltage and not b.full and old and not old["charging"] and not old["full"] \
+                    and old["percent"] is not None:
                 pct = min(pct, old["percent"])
-        self.battery[g.uid] = {"percent": pct, "charging": b.charging, "full": b.full}
+        new = {"percent": pct, "charging": b.charging, "full": b.full}
+        if b.from_voltage and new != old:      # one line per change: enough to tune the curve
+            log.info("%s: battery %s %% at %s mV%s", g.name, pct, b.mv,
+                     " (full)" if b.full else " (charging)" if b.charging else "")
+        self.battery[g.uid] = new
 
     def restart_if_updated(self) -> None:
         """New code on disk (install.sh, makepkg, distro update): hand the devices back and

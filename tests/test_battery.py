@@ -1,4 +1,4 @@
-"""Battery level: 1 % steps from the voltage, charging seen at once, no bogus level while charging."""
+"""Battery level: 1 % steps from the voltage, charging seen at once, a real level while charging."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -40,16 +40,23 @@ def mouse_daemon(monkeypatch, tmp_path):
     return dm, fake, g
 
 
-def test_plugging_in_is_seen_at_once_and_shows_no_bogus_level(monkeypatch, tmp_path):
+def test_plugging_in_is_seen_at_once_and_keeps_the_real_level(monkeypatch, tmp_path):
     dm, fake, g = mouse_daemon(monkeypatch, tmp_path)
     fake.mv = 3717                                              # 20 %
     dm._poll_battery()
     assert dm.battery[g.uid] == {"percent": 20, "charging": False, "full": False}
 
-    fake.mv, fake.flags = 4080, 0x80                            # cable in: voltage jumps to "90 %"
+    fake.mv, fake.flags = 4067, 0x80                            # cable in: voltage jumps to "90 %"
     dm._on_hidpp(fake.voltage_event(), fake)                    # the mouse's own event, no poll
-    assert dm.battery[g.uid] == {"percent": None, "charging": True, "full": False}
+    assert dm.battery[g.uid] == {"percent": 20, "charging": True, "full": False}
     assert dm.status()["devices"][0]["battery"]["charging"]
+
+    seen = []
+    for mv in (4080, 4075, 4130, 4199, 4205):                   # rises while charging, never drops
+        fake.mv = mv
+        dm._poll_battery()
+        seen.append(dm.battery[g.uid]["percent"])
+    assert seen == sorted(seen) and 20 < seen[0] < seen[2] < 99 and seen[-1] == 99
 
     fake.mv, fake.flags = 4190, 0x81
     dm._on_hidpp(fake.voltage_event(), fake)
@@ -58,6 +65,13 @@ def test_plugging_in_is_seen_at_once_and_shows_no_bogus_level(monkeypatch, tmp_p
     fake.mv, fake.flags = 4150, 0x00                            # cable out
     dm._on_hidpp(fake.voltage_event(), fake)
     assert dm.battery[g.uid]["percent"] == 97 and not dm.battery[g.uid]["charging"]
+
+
+def test_already_charging_at_start(monkeypatch, tmp_path):
+    dm, fake, g = mouse_daemon(monkeypatch, tmp_path)
+    fake.mv, fake.flags = 3900, 0x80                            # no level from before: a guess
+    dm._poll_battery()
+    assert 40 <= dm.battery[g.uid]["percent"] < F._voltage_to_percent(3900)
 
 
 def test_voltage_noise_never_makes_the_level_climb(monkeypatch, tmp_path):

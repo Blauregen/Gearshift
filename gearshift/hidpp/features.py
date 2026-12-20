@@ -60,6 +60,7 @@ class Battery:
     charging: bool
     full: bool = False
     from_voltage: bool = False      # percent is worked out from the cell voltage
+    mv: int | None = None           # that voltage
 
 
 # Li-ion discharge curve (mV, %) as Logitech G mice report it; between two points the
@@ -75,6 +76,14 @@ def _voltage_to_percent(mv: int) -> int:
         if mv >= v_lo:
             return round(p_lo + (p_hi - p_lo) * (mv - v_lo) / (v_hi - v_lo))
     return 0
+
+
+def percent_to_voltage(pct: float) -> int:
+    """The resting voltage that reads as pct (the curve backwards)."""
+    for (v_hi, p_hi), (v_lo, p_lo) in zip(_VOLTAGE_CURVE, _VOLTAGE_CURVE[1:]):
+        if pct >= p_lo:
+            return round(v_lo + (v_hi - v_lo) * (min(pct, p_hi) - p_lo) / (p_hi - p_lo))
+    return _VOLTAGE_CURVE[-1][0]
 
 
 def unified_battery(r: bytes) -> Battery:
@@ -95,7 +104,7 @@ def battery_voltage(r: bytes) -> Battery:
     mv, flags = struct.unpack(">H", r[:2])[0], r[2]
     power = bool(flags & 0x80)
     full = power and (flags & 0x07) == 1
-    return Battery(100 if full else _voltage_to_percent(mv), power and not full, full, True)
+    return Battery(100 if full else _voltage_to_percent(mv), power and not full, full, True, mv)
 
 
 BATTERY_READERS = {F_UNIFIED_BATTERY: (1, unified_battery), F_BATTERY_STATUS: (0, battery_status),
@@ -118,7 +127,7 @@ def adc_battery(r: bytes) -> Battery | None:
     mv, flags = struct.unpack(">H", r[:2])[0], r[2]
     if not flags & 0x01:
         return None
-    return Battery(_voltage_to_percent(mv), bool(flags & 0x02), from_voltage=True)
+    return Battery(_voltage_to_percent(mv), bool(flags & 0x02), from_voltage=True, mv=mv)
 
 
 def adc_active(r: bytes) -> bool:
