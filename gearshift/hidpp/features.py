@@ -290,12 +290,44 @@ def perkey_ids(dev: HidppDevice) -> list[int]:
     return [i for i in ids if 0 < i < 256]
 
 
-def perkey_fill(dev: HidppDevice, color: tuple[int, int, int], keys: list[int]) -> None:
-    """Paint every key one colour: 'set zones to single value' (13 keys a packet), then frame end."""
-    r, g, b = color
-    for i in range(0, len(keys), 13):
-        chunk = keys[i:i + 13]
-        dev.call(F_PER_KEY_LIGHTING_V2, 6, bytes((r, g, b)) + bytes(chunk), long=True)
+def _perkey_names() -> dict[int, str]:
+    """Key id -> evdev name. Up to 111 the id is the key's USB HID usage minus 3; the rest is
+    the G915's, as in Solaar and OpenRGB. Ids we have no name for only get the base colour."""
+    names = {i: f"KEY_{chr(64 + i)}" for i in range(1, 27)}                     # A-Z
+    names.update({27 + i: f"KEY_{(i + 1) % 10}" for i in range(10)})            # 1-9, 0
+    names.update({54 + i: f"KEY_F{i}" for i in range(1, 13)})
+    names.update({85 + i: f"KEY_KP{i}" for i in range(1, 10)})
+    names.update(enumerate(("KEY_ENTER", "KEY_ESC", "KEY_BACKSPACE", "KEY_TAB", "KEY_SPACE", "KEY_MINUS",
+                            "KEY_EQUAL", "KEY_LEFTBRACE", "KEY_RIGHTBRACE",
+                            "KEY_BACKSLASH", "KEY_BACKSLASH",                  # US backslash, ISO # by Enter
+                            "KEY_SEMICOLON", "KEY_APOSTROPHE", "KEY_GRAVE", "KEY_COMMA", "KEY_DOT",
+                            "KEY_SLASH", "KEY_CAPSLOCK"), 37))
+    names.update(enumerate(("KEY_SYSRQ", "KEY_SCROLLLOCK", "KEY_PAUSE", "KEY_INSERT", "KEY_HOME", "KEY_PAGEUP",
+                            "KEY_DELETE", "KEY_END", "KEY_PAGEDOWN", "KEY_RIGHT", "KEY_LEFT", "KEY_DOWN",
+                            "KEY_UP", "KEY_NUMLOCK", "KEY_KPSLASH", "KEY_KPASTERISK", "KEY_KPMINUS",
+                            "KEY_KPPLUS", "KEY_KPENTER"), 67))
+    names.update({95: "KEY_KP0", 96: "KEY_KPDOT", 97: "KEY_102ND", 98: "KEY_COMPOSE"})
+    names.update(enumerate(("KEY_LEFTCTRL", "KEY_LEFTSHIFT", "KEY_LEFTALT", "KEY_LEFTMETA", "KEY_RIGHTCTRL",
+                            "KEY_RIGHTSHIFT", "KEY_RIGHTALT", "KEY_RIGHTMETA"), 104))
+    names.update({153: "KEY_KBDILLUMTOGGLE", 155: "KEY_PLAYPAUSE", 156: "KEY_MUTE", 157: "KEY_NEXTSONG",
+                  158: "KEY_PREVIOUSSONG"})
+    names.update({179 + i: f"G{i}" for i in range(1, 6)})
+    return names
+
+
+PERKEY_NAMES = _perkey_names()
+PERKEY_LOGO = 210
+
+
+def perkey_paint(dev: HidppDevice, colors: dict[int, tuple[int, int, int]]) -> None:
+    """Show {key id: colour} as one frame: 'set zones to single value' (13 keys of the same
+    colour a packet), then frame end."""
+    by_color: dict[tuple[int, int, int], list[int]] = {}
+    for key, color in colors.items():
+        by_color.setdefault(color, []).append(key)
+    for color, keys in by_color.items():
+        for i in range(0, len(keys), 13):
+            dev.call(F_PER_KEY_LIGHTING_V2, 6, bytes(color) + bytes(keys[i:i + 13]), long=True)
     dev.call(F_PER_KEY_LIGHTING_V2, 7, 0x00, 0x00, 0x00)
 
 

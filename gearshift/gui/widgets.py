@@ -307,7 +307,8 @@ def pretty_key(name: str) -> str:
     return {"LEFTCTRL": "Ctrl", "RIGHTCTRL": "RCtrl", "LEFTSHIFT": "Shift", "RIGHTSHIFT": "RShift",
             "LEFTALT": "Alt", "RIGHTALT": "AltGr", "LEFTMETA": "Super", "PLAYPAUSE": "Play/Pause",
             "NEXTSONG": "Next track", "PREVIOUSSONG": "Previous track", "VOLUMEUP": "Volume up",
-            "VOLUMEDOWN": "Volume down", "MUTE": "Mute", "SIDE": "Back", "EXTRA": "Forward",
+            "VOLUMEDOWN": "Volume down", "RIGHTMETA": "RSuper", "COMPOSE": "Menu", "SYSRQ": "Print",
+            "KBDILLUMTOGGLE": "Brightness", "MUTE": "Mute", "SIDE": "Back", "EXTRA": "Forward",
             "LEFT": "Left", "RIGHT": "Right", "MIDDLE": "Middle"}.get(n, n.title() if len(n) > 1 else n)
 
 

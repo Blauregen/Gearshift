@@ -74,7 +74,9 @@ class GDevice:
             "gkeys": self.gkeys,
             "mkeys": self.mkeys,
             "mr_key": self.mr_key,
-            "perkey_keys": len(self.perkey),
+            # keys that can have their own colour, by evdev name (mice use other key ids)
+            "perkey": list(dict.fromkeys(F.PERKEY_NAMES[i] for i in self.perkey if i in F.PERKEY_NAMES))
+            if self.kind in ("keyboard", "numpad") else [],
             "button_names": self.button_names,
             "spy_buttons": self.spy_only,
             "buttons": len(self.evdev_paths) > 0,

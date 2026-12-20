@@ -16,6 +16,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter, QPa
 from PySide6.QtWidgets import QWidget
 
 from .theme import ACCENT, MUTED, TEXT
+from ..config import key_base
 
 ANIMATED = {"breathing", "cycle", "pulse", "ripple"}
 
@@ -108,6 +109,9 @@ def keyboard_layout(iso: bool, numpad: bool, gkeys: int) -> list[tuple]:
     return k
 
 
+# keys above the number row that some keyboards light; shown while picking keys to colour
+TOP_KEYS = ["KEY_KBDILLUMTOGGLE", "KEY_PREVIOUSSONG", "KEY_PLAYPAUSE", "KEY_NEXTSONG", "KEY_MUTE"]
+
 LEGENDS_US = {
     "KEY_ESC": "Esc", "KEY_GRAVE": "`", "KEY_MINUS": "-", "KEY_EQUAL": "=", "KEY_BACKSPACE": "⌫",
     "KEY_TAB": "Tab", "KEY_LEFTBRACE": "[", "KEY_RIGHTBRACE": "]", "KEY_BACKSLASH": "\\",
@@ -119,7 +123,8 @@ LEGENDS_US = {
     "KEY_INSERT": "Ins", "KEY_HOME": "Home", "KEY_PAGEUP": "PgUp", "KEY_DELETE": "Del", "KEY_END": "End",
     "KEY_PAGEDOWN": "PgDn", "KEY_UP": "↑", "KEY_DOWN": "↓", "KEY_LEFT": "←", "KEY_RIGHT": "→",
     "KEY_NUMLOCK": "Num", "KEY_KPSLASH": "/", "KEY_KPASTERISK": "*", "KEY_KPMINUS": "-", "KEY_KPPLUS": "+",
-    "KEY_KPENTER": "↵", "KEY_KPDOT": ".",
+    "KEY_KPENTER": "↵", "KEY_KPDOT": ".", "KEY_KBDILLUMTOGGLE": "☀", "KEY_PREVIOUSSONG": "⏮",
+    "KEY_PLAYPAUSE": "⏯", "KEY_NEXTSONG": "⏭", "KEY_MUTE": "Mute",
 }
 LEGENDS_DE = {
     **LEGENDS_US, "KEY_Y": "Z", "KEY_Z": "Y", "KEY_GRAVE": "^", "KEY_MINUS": "ß", "KEY_EQUAL": "´",
@@ -163,6 +168,7 @@ def system_layout() -> str:
 # ====================================================================== the widget
 class DeviceArt(QWidget):
     clicked = Signal(str)
+    selection_changed = Signal()
 
     def __init__(self, kind="mouse", parent=None, interactive=False):
         super().__init__(parent)
@@ -170,6 +176,11 @@ class DeviceArt(QWidget):
         self.dev: dict = {}
         self.interactive = interactive
         self.selected: str | None = None
+        self.selectable: frozenset[str] = frozenset()   # keys to pick several of (lighting)
+        self.selection: set[str] = set()
+        self._band: tuple[QPointF, set[str]] | None = None   # drag start, selection it adds to
+        self._band_rect = QRectF()
+        self.key_colors: dict[str, QColor] = {}   # keys with a colour of their own
         self.marked: dict[str, str] = {}          # button -> short label of its assignment
         self.zone_lights: dict[str, Light] = {}   # "primary"/"logo"/... -> Light
         self.all_light = Light(None)
@@ -193,6 +204,17 @@ class DeviceArt(QWidget):
         self.kind = self.dev.get("kind", self.kind) or "mouse"
         self.update()
 
+    def set_selectable(self, names):
+        """Let the user pick any number of these keys: click, Ctrl/Shift+click, or drag."""
+        self.selectable = frozenset(names)
+        self.setMouseTracking(self.interactive or bool(self.selectable))
+        self.select_keys(())
+
+    def select_keys(self, names):
+        self.selection = set(names) & self.selectable
+        self.update()
+        self.selection_changed.emit()
+
     def set_glow(self, color: str):           # compatibility: plain fixed colour
         self.set_lighting({"all": {"effect": "fixed", "color": color}})
 
@@ -204,6 +226,9 @@ class DeviceArt(QWidget):
             spec = lighting.get(str(z["index"]))
             if spec:
                 self.zone_lights[z["location"]] = Light(spec)
+        primary = next((z["index"] for z in self.dev.get("zones", []) if z["location"] == "primary"), 0)
+        painted = (lighting.get("keys") or {}) if key_base(lighting, primary) else {}
+        self.key_colors = {k: QColor(c) for k, c in painted.items()}
         self._update_timer()
         self.update()
 
@@ -226,12 +251,20 @@ class DeviceArt(QWidget):
     # -------------------------------------------------------------- mouse input
     def _hit(self, pos):
         for name, path in self.hits:
-            if path.contains(pos):
+            if path.contains(pos) and (not self.selectable or name in self.selectable):
                 return name
         return None
 
     def mouseMoveEvent(self, ev):
-        if not self.interactive:
+        if self._band:
+            start, before = self._band
+            self._band_rect = QRectF(start, ev.position()).normalized()
+            if max(self._band_rect.width(), self._band_rect.height()) > 5:
+                self.selection = before | {n for n, path in self.hits
+                                           if n in self.selectable and path.intersects(self._band_rect)}
+                self.update()
+            return
+        if not (self.interactive or self.selectable):
             return
         h = self._hit(ev.position())
         if h != self._hover:
@@ -243,10 +276,27 @@ class DeviceArt(QWidget):
         self._hover = None; self.update()
 
     def mousePressEvent(self, ev):
-        if self.interactive:
+        if self.selectable:
+            if ev.button() != Qt.LeftButton:
+                return
+            h = self._hit(ev.position())
+            hit = {h} if h else set()
+            if ev.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+                before, self.selection = set(self.selection), self.selection ^ hit
+            else:
+                before, self.selection = set(), hit
+            self._band, self._band_rect = (ev.position(), before), QRectF()
+            self.update()
+        elif self.interactive:
             h = self._hit(ev.position())
             if h:
                 self.clicked.emit(h)
+
+    def mouseReleaseEvent(self, ev):
+        if self._band and ev.button() == Qt.LeftButton:
+            self._band, self._band_rect = None, QRectF()
+            self.update()
+            self.selection_changed.emit()
 
     # -------------------------------------------------------------- painting
     def paintEvent(self, _):
@@ -261,6 +311,9 @@ class DeviceArt(QWidget):
             self._headset(p, t)
         else:
             self._mouse(p, t)
+        if not self._band_rect.isEmpty():
+            fill = QColor(ACCENT); fill.setAlpha(40)
+            p.setPen(QPen(QColor(ACCENT), 1)); p.setBrush(fill); p.drawRect(self._band_rect)
         p.end()
 
     def _fit(self, w, h, margin=0.08):
@@ -440,14 +493,16 @@ class DeviceArt(QWidget):
     # ------------------------------------------------------------------ keyboard
     def _keyboard(self, p, t):
         name = (self.dev.get("name") or "").upper()
-        perkey = self.dev.get("perkey_keys") or 0
-        tkl = "TKL" in name or "TENKEYLESS" in name or (0 < perkey < 100)
+        perkey = self.dev.get("perkey") or []
+        tkl = "TKL" in name or "TENKEYLESS" in name or (perkey and "KEY_KP5" not in perkey)
         gk = self.dev.get("gkeys", 0) or 0
         iso = self.layout_name not in ("us", "")
         legends = LEGENDS_DE if self.layout_name.startswith("de") else LEGENDS_US
         keys = keyboard_layout(iso, not tkl, gk)
         x0 = min(k[1] for k in keys) - 0.6
         x1 = max(k[1] + k[3] for k in keys) + 0.6
+        top = [n for n in TOP_KEYS if n in self.selectable]
+        keys += [(n, x1 - 2.3 - 1.05 * (len(top) - i), -0.85, 1.0, 0.7) for i, n in enumerate(top)]
         y0, y1 = -1.1, 7.9
         tr, s = self._fit(x1 - x0, y1 - y0, margin=0.04)
         tr = QTransform().translate(-x0, -y0) * tr
@@ -462,7 +517,7 @@ class DeviceArt(QWidget):
         p.setPen(QPen(QColor("#4A4F58"), 1.4)); p.setBrush(cg)
         p.drawRoundedRect(case, 0.35 * s, 0.35 * s)
         # media strip (decorative): three round buttons and a roller, top right
-        for i in range(3):
+        for i in range(0 if top else 3):
             c = tr.map(QPointF(x1 - 4.6 + i * 0.9, y0 + 0.55))
             p.setPen(QPen(QColor("#4A4F58"), 1)); p.setBrush(QColor("#1E2025")); p.drawEllipse(c, 0.22 * s, 0.22 * s)
         roller = tr.mapRect(QRectF(x1 - 1.9, y0 + 0.3, 1.2, 0.5))
@@ -489,15 +544,20 @@ class DeviceArt(QWidget):
                 path.addRoundedRect(rect, 0.12 * s, 0.12 * s)
             ev_name = "KEY_ENTER" if kname == "ISO_ENTER" else kname
             pos = abs((kx + kw / 2) - cx) / max(1.0, (x1 - x0) / 2)       # for ripple
-            c = light.color(t, pos)
+            c = self.key_colors.get(ev_name) or light.color(t, pos)
             # backlight bleeding around the cap
             if c.alpha():
                 glow = QColor(c); glow.setAlphaF(c.alphaF() * 0.55)
                 p.setPen(QPen(glow, max(1.5, 0.09 * s))); p.setBrush(Qt.NoBrush); p.drawPath(path)
-            sel = self.interactive and ev_name in (self.selected, self._hover)
+            sel = ev_name in self.selection or ev_name in (self.selected, self._hover)
             kg = QLinearGradient(rect.topLeft(), rect.bottomLeft())
             kg.setColorAt(0, QColor("#33363D" if not sel else "#3C4A5C")); kg.setColorAt(1, QColor("#1B1D21"))
-            p.setPen(QPen(QColor(ACCENT) if ev_name == self.selected else QColor("#0B0C0E"), 2 if ev_name == self.selected else 1))
+            if ev_name in self.selection:         # white: the accent could be the key's own colour
+                p.setPen(QPen(QColor("#FFFFFF"), 2))
+            elif ev_name == self.selected:
+                p.setPen(QPen(QColor(ACCENT), 2))
+            else:
+                p.setPen(QPen(QColor("#0B0C0E"), 1))
             p.setBrush(kg); p.drawPath(path)
             lg = legend(kname, legends)
             if lg and rect.width() > 10:

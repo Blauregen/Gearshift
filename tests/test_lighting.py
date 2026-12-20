@@ -57,6 +57,45 @@ def test_keyboard_fixed_color_takes_control_and_paints_keys(monkeypatch):
     assert kb.sw_light == 0 and kb.mode == 1
 
 
+def light(dm, lighting):
+    dm.cfg.data["profiles"]["Desktop"]["devices"]["sn-1234abcd"] = {"lighting": lighting}
+    dm.apply_profile("Desktop")
+
+
+def shown(kb):
+    """Key id -> colour after the last frame."""
+    return {k: color for color, keys in kb.perkey_fills for k in keys}
+
+
+def test_single_keys_get_their_own_color(monkeypatch):
+    dm, kb = kb_setup(monkeypatch)
+    dm.rescan(force=True)
+    assert dm.mgr.devices["sn-1234abcd"].caps_dict()["perkey"][:3] == ["KEY_A", "KEY_B", "KEY_C"]
+    light(dm, {"all": {"effect": "fixed", "color": "#0000FF"}, "keys": {"KEY_A": "#FF0000", "KEY_C": "#FF0000"}})
+    leds = shown(kb)
+    assert leds[1] == leds[3] == bytes([255, 0, 0])
+    assert {leds[k] for k in range(1, 19) if k not in (1, 3)} == {bytes([0, 0, 255])}
+    assert kb.frames == 1
+
+
+def test_key_colors_over_a_dark_keyboard(monkeypatch):
+    dm, kb = kb_setup(monkeypatch)
+    dm.rescan(force=True)
+    light(dm, {"all": {"effect": "off"}, "keys": {"KEY_B": "#00FF00"}})
+    assert shown(kb)[2] == bytes([0, 255, 0]) and shown(kb)[1] == bytes(3)
+    primary = [e for e in kb.effects_set if e[0] == 0][-1]
+    assert primary[:5] == bytes([0, 1, 0, 0, 0])         # static black, not off: keys need a static zone
+
+
+def test_key_colors_wait_under_an_animation_or_device_default(monkeypatch):
+    dm, kb = kb_setup(monkeypatch)
+    dm.rescan(force=True)
+    light(dm, {"all": {"effect": "breathing", "color": "#0000FF"}, "keys": {"KEY_A": "#FF0000"}})
+    assert kb.perkey_fills == [] and kb.sw_light == 1
+    light(dm, {"keys": {"KEY_A": "#FF0000"}})
+    assert kb.perkey_fills == [] and kb.sw_light == 0 and kb.mode == 1
+
+
 def test_exit_restores_devices(monkeypatch):
     dm, kb = kb_setup(monkeypatch)
     dm.rescan(force=True)

@@ -2,6 +2,7 @@
 import copy
 
 from ..config import DEFAULT_CONFIG
+from ..hidpp.features import PERKEY_NAMES
 
 MOUSE = {
     "uid": "c547:01", "name": "G502 X PLUS", "kind": "mouse", "wireless": True,
@@ -20,6 +21,7 @@ KEYBOARD = {
                                   {"index": 1, "location": "logo", "effects": ["off", "fixed", "breathing"]}],
     "battery": {"percent": 41, "charging": True, "full": False}, "dpi_index": 0, "gkeys": 5, "mkeys": 3, "mr_key": True,
     "mbank": 1, "button_names": [],
+    "perkey": [n for n in dict.fromkeys(PERKEY_NAMES.values()) if "_KP" not in n and n != "KEY_NUMLOCK"],
 }
 HEADSET = {
     "uid": "sn-0ab57330", "name": "G733", "kind": "headset", "wireless": True, "features": [], "dpi": None,
@@ -43,7 +45,8 @@ class DemoClient:
                         "assignments": {"BTN_SIDE": {"type": "key", "keys": ["KEY_V"]},
                                         "BTN_FORWARD": {"type": "dpi_shift"}}},
             "c33e:ff": {"lighting": {"all": {"effect": "fixed", "color": "#FF3D5A", "period": 3000,
-                                             "brightness": 100}}}}}
+                                             "brightness": 100},
+                                     "keys": {k: "#FFFFFF" for k in ("KEY_W", "KEY_A", "KEY_S", "KEY_D")}}}}}
         self.config["profiles"]["Blender"] = {"apps": ["blender"], "devices": {}}
         self.config["macros"] = {"Quick build": {"mode": "once", "steps": [{"tap": "KEY_Q"}, {"delay": 30},
                                                                             {"tap": "KEY_E"}]}}
