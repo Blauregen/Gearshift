@@ -41,9 +41,10 @@ gearshiftd -v                          # the real service (stop the installed on
 | `gearshift/softeq.py` | software equalizer for headsets (PipeWire filter-chain) |
 | `gearshift/steelseries.py` | SteelSeries Arctis Nova Pro Wireless: the base station's own protocol (second backend next to HID++) |
 | `gearshift/chatmix.py` | ChatMix: Game and Chat outputs (pw-loopback) balanced by the Nova Pro's dial |
+| `gearshift/mixer.py` | the mixer: Game/Chat/Media/Aux/Mic channels (PipeWire filter-chains), apps remembered per channel |
 | `gearshift/appwatch.py` | which app is in front (Hyprland, KWin, running games) |
 | `gearshift/config.py` | profile storage |
-| `gearshift/gui/` | the PySide6 interface |
+| `gearshift/gui/` | the PySide6 interface (`gui/mixer.py`: the Mixer page) |
 | `tests/fake_device.py` | simulated mouse, keyboard, headset, receiver: add your device here |
 | `tests/test_steelseries.py` | simulated Nova Pro base station |
 

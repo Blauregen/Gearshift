@@ -49,8 +49,12 @@ Also supports the **SteelSeries Arctis Nova Pro Wireless** headset (see below).
   transparency (with its level), the base station's 10-band equalizer, auto power-off, and the
   **ChatMix dial**: Gearshift adds two outputs, *Game* and *Chat*, that play into the headset,
   and the dial balances them (needs PipeWire). Like on Logitech headsets, each setting starts at
-  *Headset default* and Gearshift changes nothing you haven't set. New and not tested on real
-  hardware yet.
+  *Headset default* and Gearshift changes nothing you haven't set. With the mixer on, the dial
+  balances the mixer's Game and Chat channels instead.
+- **Mixer** (any headset or speakers, needs PipeWire): *Game*, *Chat*, *Media* and *Aux* outputs
+  and a *Mic* input, each with its own volume, mute and 10-band equalizer. Drag an app from one
+  channel to another and Gearshift remembers it: the next time the app plays, it goes to the same
+  channel. Apps you haven't sorted play in Game. Open it with **MIXER** at the top of the window.
 - Works on **Wayland and X11**: buttons are remapped below the compositor (evdev/uinput).
 - **Tray icon:** closing the window keeps Gearshift in the tray, where you can open or quit
   it (turn this off in the gear menu). `gearshift --hidden` starts straight into the tray.
@@ -60,6 +64,8 @@ Also supports the **SteelSeries Arctis Nova Pro Wireless** headset (see below).
 | ![](docs/sensitivity.png) | ![](docs/assignments.png) |
 | **Lighting** | **Games & applications** |
 | ![](docs/lighting.png) | ![](docs/profiles.png) |
+
+![Mixer](docs/mixer.png)
 
 ## Tested devices
 
@@ -143,6 +149,13 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
   `pw-loopback` processes provide the Game and Chat outputs; switching ChatMix off (or
   stopping the service) makes the dial a volume knob again and makes the headset the default
   output again.
+- The mixer is one more PipeWire process the service starts: a filter-chain per channel
+  (equalizer and volume made of PipeWire's own filters) that plays into the output you picked
+  (*Default* = your default output from before). While it runs, Game is the default output and
+  Mic (Gearshift) the default input; apps are sent to their channel the way pavucontrol moves
+  them (the `target.object` metadata, so it needs WirePlumber or another session manager). An
+  app moved somewhere else by hand is left there. Switching the mixer off or stopping the
+  service brings the old default output and input back.
 - After an update the service restarts itself with the new code within about 20 seconds
   (`install.sh` restarts it right away). A window left in the tray offers a restart.
 - Mouse buttons the firmware doesn't send to Linux in host mode are found by reading the

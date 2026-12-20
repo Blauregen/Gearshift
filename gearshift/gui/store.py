@@ -91,6 +91,10 @@ class Store(QObject):
         self.config_changed.emit()
         self._save.start()
 
+    def save_later(self):
+        """Save soon without telling the pages (for sliders that move a lot)."""
+        self._save.start()
+
     def discard_pending(self):
         """Drop a save that hasn't gone out yet (the daemon changed the config itself)."""
         self._save.stop()

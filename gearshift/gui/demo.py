@@ -60,6 +60,12 @@ class DemoClient:
         self.config["profiles"]["Blender"] = {"apps": ["blender"], "devices": {}}
         self.config["macros"] = {"Quick build": {"mode": "once", "steps": [{"tap": "KEY_Q"}, {"delay": 30},
                                                                             {"tap": "KEY_E"}]}}
+        self.config["mixer"].update({
+            "enabled": True,
+            "channels": {"chat": {"volume": 80, "mute": False, "eq": [-3, -3, -2, 0, 2, 3, 3, 1, 0, 0]},
+                         "media": {"volume": 55, "mute": False, "eq": None},
+                         "aux": {"volume": 70, "mute": True, "eq": None}},
+            "apps": {"discord": "chat", "firefox": "media", "spotify": "media", "obs": "aux"}})
         self.status = {"profile": "Desktop", "locked": None, "window": {"class": "kitty", "title": "zsh"},
                        "devices": [MOUSE, KEYBOARD, HEADSET, ARCTIS], "remap": True,
                        "app_detection": "kwin", "errors": []}
@@ -83,6 +89,8 @@ class DemoClient:
             return {"windows": [{"class": "kitty", "title": "zsh"},
                                 {"class": "cs2", "title": "Counter-Strike 2"},
                                 {"class": "firefox", "title": "Mozilla Firefox"}]}
+        if cmd == "mixer_status":
+            return self.mixer_status()
         if cmd == "poll_button":
             return self.press
         if cmd == "record_start":
@@ -94,3 +102,25 @@ class DemoClient:
                     d["seen_buttons"] = []
             return {"ok": True}
         return {"ok": True}
+
+    STREAMS = [("cs2", "Counter-Strike 2", ""), ("discord", "Discord", "Voice"),
+               ("firefox", "Firefox", "YouTube"), ("spotify", "Spotify", "Spotify")]
+
+    def mixer_status(self):
+        m = self.config.get("mixer") or {}
+        on = bool(m.get("enabled"))
+        streams = [{"id": 100 + i, "app": app, "label": label, "media": media,
+                    "channel": (m.get("apps") or {}).get(app, "game"), "device": None}
+                   for i, (app, label, media) in enumerate(self.STREAMS)] if on else []
+        if on:
+            streams.append({"id": 120, "app": "steam", "label": "Steam", "media": "", "channel": None,
+                            "device": "G733 Gaming Headset"})
+        return {"available": True, "running": on,
+                "output": "alsa_output.usb-Logitech_G733" if on else None,
+                "mic": "alsa_input.usb-Logitech_G733" if on else None,
+                "outputs": [{"name": "alsa_output.usb-Logitech_G733", "description": "G733 Gaming Headset"},
+                            {"name": "gearshift_eq_sn_0ab57330", "description": "G733 (Gearshift EQ)"},
+                            {"name": "alsa_output.pci-0000_0c_00.4.analog-stereo", "description": "Speakers"}],
+                "inputs": [{"name": "alsa_input.usb-Logitech_G733", "description": "G733 Gaming Headset Mono"},
+                           {"name": "alsa_input.pci-0000_0c_00.4.analog-stereo", "description": "Line In"}],
+                "streams": streams, "dial": {"game": 100, "chat": 64} if on else None}

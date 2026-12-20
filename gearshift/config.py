@@ -24,7 +24,10 @@ Schema (all keys optional except where noted):
   },
   "macros": {
     "Reload spam": {"mode": "while_held", "steps": [{"tap": "KEY_R"}, {"delay": 40}]}
-  }
+  },
+  "mixer": {"enabled": true, "output": null, "mic": null,
+            "channels": {"chat": {"volume": 80, "mute": false, "eq": null}},
+            "apps": {"discord": "chat", "firefox": "media"}}
 }
 """
 from __future__ import annotations
@@ -62,6 +65,14 @@ DEFAULT_CONFIG = {
     "locked_profile": None,
     "profiles": {"Desktop": {"apps": [], "devices": {}}},
     "macros": {},
+    # the mixer (Game, Chat, Media, Aux, Mic) is the same in every profile
+    "mixer": {
+        "enabled": False,
+        "output": None,      # node.name of the output device; None = the default output
+        "mic": None,         # node.name of the microphone; None = the default input
+        "channels": {},      # channel -> {"volume": 0..100, "mute": bool, "eq": [dB per band] | None}
+        "apps": {},          # app -> output channel it is sent to
+    },
 }
 
 ACTION_TYPES = [
