@@ -163,6 +163,28 @@ class FakeG502(FakeMouse):
         return bytes([0x11, self.index, idx, 0x00]) + held.to_bytes(2, "big") + bytes(14)
 
 
+class FakeVoltageMouse(FakeMouse):
+    """G502 LIGHTSPEED style: battery only as a voltage (0x1001), with a charge flag byte."""
+
+    def __init__(self, index=1):
+        super().__init__(index=index, name="G502 LIGHTSPEED Wireless Gaming Mouse")
+        self.features = [0x0000, 0x0001, 0x0005, 0x1001, 0x2201, 0x8060, 0x8070]
+        self.mv, self.flags = 3800, 0x00
+
+    def handle(self, pkt):
+        fidx, fnsw = pkt[2], pkt[3]
+        fid = self.features[fidx] if fidx < len(self.features) else None
+        if fid == 0x1001 and fnsw >> 4 == 0:
+            out = self.mv.to_bytes(2, "big") + bytes([self.flags]) + bytes(13)
+            return bytes([REPORT_LONG, pkt[1], fidx, fnsw]) + out
+        return super().handle(pkt)
+
+    def voltage_event(self) -> bytes:
+        """What the mouse sends by itself when it is plugged in, unplugged or the level moves."""
+        idx = self.features.index(0x1001)
+        return bytes([0x11, self.index, idx, 0x00]) + self.mv.to_bytes(2, "big") + bytes([self.flags]) + bytes(13)
+
+
 class FakeProX2(FakeMouse):
     """PRO X 2 over its cable: extended DPI (0x2202) and report rate (0x8061). Answers are
     the ones a real mouse gave; it refuses a new report rate outside host mode."""

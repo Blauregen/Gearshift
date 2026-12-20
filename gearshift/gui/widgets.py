@@ -81,27 +81,31 @@ class BatteryBadge(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.info = None
-        self.setFixedSize(64, 18)
+        self.setFixedSize(96, 18)
 
     def set_info(self, info):
         self.info = info
-        self.setVisible(bool(info and info.get("percent") is not None))
+        self.setVisible(bool(info and (info.get("percent") is not None or info.get("charging"))))
         self.update()
 
     def paintEvent(self, _):
         if not self.info:
             return
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        known = self.info.get("percent") is not None
         pct = self.info.get("percent") or 0
-        col = QColor("#FF5A5A") if pct <= 15 else QColor(TEXT)
+        col = QColor("#FF5A5A") if known and pct <= 15 else QColor(TEXT)
         p.setPen(QPen(QColor(MUTED), 1.2)); p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(QRectF(1, 4, 22, 11), 2, 2)
         p.fillRect(QRectF(23, 7, 2, 5), QColor(MUTED))
         p.fillRect(QRectF(3, 6, 18 * pct / 100, 7), col)
         p.setPen(col)
         f = QFont(self.font()); f.setPointSizeF(8.5); p.setFont(f)
-        label = f"{pct}%" + (" ⚡" if self.info.get("charging") else "")
-        p.drawText(QRectF(29, 0, 40, 18), Qt.AlignVCenter, label)
+        if not known:       # charging, and the mouse only tells its voltage: no honest number
+            label = "⚡ Charging"
+        else:
+            label = f"{pct}%" + (" ⚡" if self.info.get("charging") else "")
+        p.drawText(QRectF(29, 0, 67, 18), Qt.AlignVCenter, label)
 
 
 # ------------------------------------------------------------------ DPI track

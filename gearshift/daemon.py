@@ -331,7 +331,7 @@ class Daemon:
             self.asleep.add(g.uid)
             self.battery.pop(g.uid, None)
             return
-        self.battery[g.uid] = {"percent": b.percent, "charging": b.charging, "full": b.full}
+        self._set_battery(g, b)
         if g.uid in self.asleep:
             self.asleep.discard(g.uid)
             log.info("%s: switched on", g.name)
@@ -364,6 +364,10 @@ class Daemon:
             fid = next((f for f, i in g.features.items() if i == pkt[2] and i), None)
             if fid == F.F_ADC_MEASUREMENT and pkt[3] >> 4 == 0:
                 self._on_adc(g, pkt[4:7])
+                continue
+            if fid in F.BATTERY_READERS and pkt[3] >> 4 == 0:
+                # plugged in, unplugged, full or a new level: the device says so right away
+                self._set_battery(g, F.BATTERY_READERS[fid][1](pkt[4:]))
                 continue
             if not self.remapper:
                 continue
@@ -671,7 +675,21 @@ class Daemon:
             if F.F_ADC_MEASUREMENT in g.features:  # headset: also tells whether it's on
                 self._headset_power(g, b)
             elif b:
-                self.battery[g.uid] = {"percent": b.percent, "charging": b.charging, "full": b.full}
+                self._set_battery(g, b)
+
+    def _set_battery(self, g: GDevice, b) -> None:
+        """Store a battery reading, from a poll or from the device's own event. A level
+        worked out from the voltage means nothing while charging (the charger lifts the
+        voltage, so an empty mouse reads ~90 %): show no number then. While discharging it
+        only goes down, so the noise in the voltage doesn't make it flicker up and down."""
+        pct = b.percent
+        if b.from_voltage and b.charging:
+            pct = None
+        elif b.from_voltage and not b.full:
+            old = self.battery.get(g.uid)
+            if old and not old["charging"] and not old["full"] and old["percent"] is not None:
+                pct = min(pct, old["percent"])
+        self.battery[g.uid] = {"percent": pct, "charging": b.charging, "full": b.full}
 
     def restart_if_updated(self) -> None:
         """New code on disk (install.sh, makepkg, distro update): hand the devices back and
