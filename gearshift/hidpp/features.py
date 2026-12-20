@@ -59,30 +59,54 @@ class Battery:
     percent: int | None
     charging: bool
     full: bool = False
+    from_voltage: bool = False      # percent is worked out from the cell voltage
+    mv: int | None = None           # that voltage
+
+
+# Li-ion discharge curve (mV, %) as Logitech G mice report it; between two points the
+# percentage is interpolated, so it moves in 1 % steps instead of jumping by ten.
+_VOLTAGE_CURVE = [(4186, 100), (4067, 90), (3989, 80), (3922, 70), (3859, 60), (3811, 50),
+                  (3778, 40), (3751, 30), (3717, 20), (3671, 10), (3646, 5), (3579, 2), (3500, 0)]
 
 
 def _voltage_to_percent(mv: int) -> int:
-    # Typical Li-ion curve used by Logitech G (rough, monotone).
-    table = [(4186, 100), (4067, 90), (3989, 80), (3922, 70), (3859, 60), (3811, 50),
-             (3778, 40), (3750, 30), (3717, 20), (3671, 10), (3500, 0)]
-    for v, p in table:
-        if mv >= v:
-            return p
+    if mv >= _VOLTAGE_CURVE[0][0]:
+        return 100
+    for (v_hi, p_hi), (v_lo, p_lo) in zip(_VOLTAGE_CURVE, _VOLTAGE_CURVE[1:]):
+        if mv >= v_lo:
+            return round(p_lo + (p_hi - p_lo) * (mv - v_lo) / (v_hi - v_lo))
     return 0
 
 
+def unified_battery(r: bytes) -> Battery:
+    """0x1004 fn 1 answer or event: [state of charge %, level flags, charging status, ...].
+    Charging status 1 = charging, 2 = charging slowly, 3 = full."""
+    return Battery(r[0], r[2] in (1, 2), r[2] == 3)
+
+
+def battery_status(r: bytes) -> Battery:
+    """0x1000 fn 0 answer or event: [level %, next level %, status]. Status 1 = charging,
+    2 = almost full, 3 = full."""
+    return Battery(r[0] or None, r[2] in (1, 2), r[2] == 3)
+
+
+def battery_voltage(r: bytes) -> Battery:
+    """0x1001 fn 0 answer or event: [voltage mV (BE16), flags]. Flag bit 7 = on external
+    power; then bits 0-2 are the charge state: 0 charging, 1 full, 2 stopped, 7 error."""
+    mv, flags = struct.unpack(">H", r[:2])[0], r[2]
+    power = bool(flags & 0x80)
+    full = power and (flags & 0x07) == 1
+    return Battery(100 if full else _voltage_to_percent(mv), power and not full, full, True, mv)
+
+
+BATTERY_READERS = {F_UNIFIED_BATTERY: (1, unified_battery), F_BATTERY_STATUS: (0, battery_status),
+                   F_BATTERY_VOLTAGE: (0, battery_voltage)}
+
+
 def battery(dev: HidppDevice) -> Battery | None:
-    if dev.has(F_UNIFIED_BATTERY):
-        r = dev.call(F_UNIFIED_BATTERY, 1)
-        return Battery(r[0], r[2] in (1, 2), r[2] == 3)
-    if dev.has(F_BATTERY_STATUS):
-        r = dev.call(F_BATTERY_STATUS, 0)
-        return Battery(r[0] or None, r[2] in (1, 2), r[2] == 3)
-    if dev.has(F_BATTERY_VOLTAGE):
-        r = dev.call(F_BATTERY_VOLTAGE, 0)
-        mv = struct.unpack(">H", r[:2])[0]
-        flags = r[2]
-        return Battery(_voltage_to_percent(mv), bool(flags & 0x80), (flags & 0x07) == 3)
+    for fid, (fn, parse) in BATTERY_READERS.items():
+        if dev.has(fid):
+            return parse(dev.call(fid, fn))
     if dev.has(F_ADC_MEASUREMENT):
         return adc_battery(dev.call(F_ADC_MEASUREMENT, 0))
     return None
@@ -95,7 +119,7 @@ def adc_battery(r: bytes) -> Battery | None:
     mv, flags = struct.unpack(">H", r[:2])[0], r[2]
     if not flags & 0x01:
         return None
-    return Battery(_voltage_to_percent(mv), bool(flags & 0x02))
+    return Battery(_voltage_to_percent(mv), bool(flags & 0x02), from_voltage=True, mv=mv)
 
 
 def adc_active(r: bytes) -> bool:
