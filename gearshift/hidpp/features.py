@@ -21,6 +21,7 @@ F_UNIFIED_BATTERY = 0x1004
 F_ADC_MEASUREMENT = 0x1F20      # headsets: battery voltage, active/inactive, auto power-off
 F_REPROG_KEYS_V4 = 0x1B04
 F_ADJUSTABLE_DPI = 0x2201
+F_EXT_ADJUSTABLE_DPI = 0x2202   # 2023 and later mice (PRO X 2 ...)
 F_REPORT_RATE = 0x8060
 F_EXT_REPORT_RATE = 0x8061
 F_COLOR_LED_EFFECTS = 0x8070
@@ -133,23 +134,45 @@ class DpiCaps:
     min: int = 0                                        # range min..max/step
     max: int = 0
     step: int = 0
+    ranges: list[list[int]] = field(default_factory=list)   # [lo, hi, step] each, if the step varies
 
     def clamp(self, dpi: int) -> int:
         if self.values:
             return min(self.values, key=lambda v: abs(v - dpi))
         dpi = max(self.min, min(self.max, dpi))
-        if self.step:
-            dpi = self.min + round((dpi - self.min) / self.step) * self.step
+        lo, hi, step = next((r for r in self.ranges if dpi <= r[1]), (self.min, self.max, self.step))
+        if step:
+            dpi = min(hi, lo + round((dpi - lo) / step) * step)
         return dpi
 
 
-def dpi_caps(dev: HidppDevice, sensor: int = 0) -> DpiCaps:
+def _ext_dpi_words(dev: HidppDevice, sensor: int) -> list[int]:
+    """The 0x2202 DPI list comes in pages of 13 bytes, so a word can span two of them."""
+    data = b""
+    for page in range(16):
+        data += dev.call(F_EXT_ADJUSTABLE_DPI, 2, sensor, 0, page)[3:16]
+        words = [w for (w,) in struct.iter_unpack(">H", data[: len(data) // 2 * 2])]
+        if 0 in words:
+            return words[: words.index(0)]
+    return words
+
+
+def dpi_caps(dev: HidppDevice, sensor: int = 0) -> DpiCaps | None:
     """List encoding: 2-byte BE words; a word 0xE000|step means 'range with this step'
-    between the previous and next value. A 0 word terminates."""
-    r = dev.call(F_ADJUSTABLE_DPI, 1, sensor)
-    words = [struct.unpack(">H", r[i:i + 2])[0] for i in range(1, 15, 2)]
-    words = words[: words.index(0)] if 0 in words else words
+    between the previous and next value. A 0 word terminates. None: no adjustable DPI."""
+    if dev.has(F_ADJUSTABLE_DPI):
+        r = dev.call(F_ADJUSTABLE_DPI, 1, sensor)
+        words = [struct.unpack(">H", r[i:i + 2])[0] for i in range(1, 15, 2)]
+        words = words[: words.index(0)] if 0 in words else words
+    elif dev.has(F_EXT_ADJUSTABLE_DPI):
+        words = _ext_dpi_words(dev, sensor)
+    else:
+        return None
     caps = DpiCaps()
+    ranges = [[words[i - 1], words[i + 1], w & 0x1FFF] for i, w in enumerate(words) if w >> 13 == 0b111]
+    if len(ranges) > 1:
+        # one even step for the DPI scale; clamp() then picks what the sensor can do
+        return DpiCaps(min=ranges[0][0], max=ranges[-1][1], step=50, ranges=ranges)
     if any(w >> 13 == 0b111 for w in words):
         for i, w in enumerate(words):
             if w >> 13 == 0b111:
@@ -161,12 +184,19 @@ def dpi_caps(dev: HidppDevice, sensor: int = 0) -> DpiCaps:
 
 
 def get_dpi(dev: HidppDevice, sensor: int = 0) -> int:
-    r = dev.call(F_ADJUSTABLE_DPI, 2, sensor)
+    r = dev.call(F_ADJUSTABLE_DPI, 2, sensor) if dev.has(F_ADJUSTABLE_DPI) else \
+        dev.call(F_EXT_ADJUSTABLE_DPI, 5, sensor)
     return struct.unpack(">H", r[1:3])[0]
 
 
 def set_dpi(dev: HidppDevice, dpi: int, sensor: int = 0) -> None:
-    dev.call(F_ADJUSTABLE_DPI, 3, sensor, struct.pack(">H", dpi))
+    if dev.has(F_ADJUSTABLE_DPI):
+        dev.call(F_ADJUSTABLE_DPI, 3, sensor, struct.pack(">H", dpi))
+        return
+    # X, Y and lift-off distance are written together: same DPI both ways, lift-off unchanged
+    has_y = dev.call(F_EXT_ADJUSTABLE_DPI, 1, sensor)[2] & 0x01
+    lod = dev.call(F_EXT_ADJUSTABLE_DPI, 5, sensor)[9]
+    dev.call(F_EXT_ADJUSTABLE_DPI, 6, sensor, struct.pack(">HHB", dpi, dpi if has_y else 0, lod), long=True)
 
 
 # ---------------------------------------------------------------- report rate

@@ -12,7 +12,7 @@ import os
 import re
 import time
 from struct import error as struct_error
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from . import features as F
 from .device import DIRECT, FeatureMissing, HidppDevice, HidppError
@@ -64,9 +64,7 @@ class GDevice:
             "uid": self.uid, "name": self.name, "kind": self.kind,
             "wireless": self.via_receiver or bool(self.hidraw.dj_parent) or self.hidraw.bus == "bluetooth",
             "features": [f"0x{f:04X}" for f in sorted(self.features)],
-            "dpi": None if not self.dpi_caps else {
-                "values": self.dpi_caps.values, "min": self.dpi_caps.min,
-                "max": self.dpi_caps.max, "step": self.dpi_caps.step},
+            "dpi": asdict(self.dpi_caps) if self.dpi_caps else None,
             "report_rates": self.report_rates,
             "zones": [{"index": z.index, "location": z.location,
                        "effects": [F.EFFECT_NAMES.get(e, hex(e)) for e in z.effects]}
@@ -203,8 +201,7 @@ class DeviceManager:
 
     @staticmethod
     def _probe_dpi(g):
-        if g.hid.has(F.F_ADJUSTABLE_DPI):
-            g.dpi_caps = F.dpi_caps(g.hid)
+        g.dpi_caps = F.dpi_caps(g.hid)
 
     @staticmethod
     def _probe_rates(g):

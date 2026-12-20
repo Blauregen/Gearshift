@@ -15,6 +15,7 @@ app with a G Hub-style interface.
 - **Per-app profiles:** switch DPI, lighting and buttons when a game or app comes to the
   front (Hyprland, KDE Plasma, Steam Game Mode, GNOME and more, see below).
 - **Sensitivity:** up to 5 DPI levels, DPI shift ("sniper") and report rate.
+  A DPI action on a keyboard key switches the mouse, for mice without a spare button.
 - **Assignments:** remap any button or key to key combos, mouse buttons, media keys, DPI
   actions, shell commands or macros. Includes a G-Shift layer and G-keys on keyboards
   (they act as F1–F5 until you assign them). Keys your keyboard doesn't have (number pad,
@@ -55,6 +56,7 @@ app with a G Hub-style interface.
 | Device | Connection | Status |
 |---|---|---|
 | G502 LIGHTSPEED | LIGHTSPEED receiver | DPI, report rate, lighting, buttons |
+| PRO X 2 (mouse) | USB cable | DPI, report rate |
 | G915 WIRELESS | LIGHTSPEED receiver | lighting, G-keys, key remapping |
 
 Other HID++ 2.0 devices (most G mice and keyboards since around 2017) should work, since

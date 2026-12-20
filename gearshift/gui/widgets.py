@@ -115,6 +115,7 @@ class DpiTrack(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.lo, self.hi, self.step = 100, 25600, 50
+        self.snap = int                 # nearest DPI the sensor can do
         self.levels: list[int] = [800, 1600, 3200]
         self.default = 1
         self.shift: int | None = None
@@ -123,8 +124,8 @@ class DpiTrack(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setMouseTracking(True)
 
-    def set_range(self, lo, hi, step):
-        self.lo, self.hi, self.step = lo, hi, max(1, step)
+    def set_range(self, lo, hi, step, snap=int):
+        self.lo, self.hi, self.step, self.snap = lo, hi, max(1, step), snap
         self.update()
 
     def set_levels(self, levels, default, shift=None):
@@ -140,7 +141,7 @@ class DpiTrack(QWidget):
         f = max(0.0, min(1.0, (x - 30) / max(1, self.width() - 60)))
         v = self.lo + f * f * (self.hi - self.lo)
         v = round(v / self.step) * self.step
-        return int(max(self.lo, min(self.hi, v)))
+        return self.snap(max(self.lo, min(self.hi, v)))
 
     def paintEvent(self, _):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)

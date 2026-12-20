@@ -593,8 +593,11 @@ class Daemon:
                 self.cfg.data["locked_profile"] = nxt
                 self.apply_profile(nxt)
             return
-        if not g or not g.dpi_caps:
-            return
+        if not g or not g.dpi_caps:        # pressed on a keyboard: it means the mouse
+            g = next((d for d in self.mgr.devices.values() if d.dpi_caps), None)
+            if not g:
+                return
+            uid = g.uid
         s = self.cfg.device_settings(self.profile, uid)
         levels = s.get("dpi_levels") or [800]
         idx = self.dpi_index.get(uid, 0)

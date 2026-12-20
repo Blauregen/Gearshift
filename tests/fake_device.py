@@ -163,6 +163,46 @@ class FakeG502(FakeMouse):
         return bytes([0x11, self.index, idx, 0x00]) + held.to_bytes(2, "big") + bytes(14)
 
 
+class FakeProX2(FakeMouse):
+    """PRO X 2 over its cable: extended DPI (0x2202) and report rate (0x8061). Answers are
+    the ones a real mouse gave; it refuses a new report rate outside host mode."""
+
+    DPI_LIST = bytes.fromhex("0064e00100c8e00201f4e00503e8e00a07d0e0141388e0322710e0644e20e07d7d00e0c8abe0")
+
+    def __init__(self):
+        super().__init__(name="PRO X 2")
+        self.features = [0x0000, 0x0001, 0x0003, 0x0005, 0x1004, 0x2202, 0x8061, 0x8100]
+        self.serial = b"\x0a\x1b\x2c\x3d"
+        self.dpi = self.dpi_y = 800
+        self.lod, self.rate = 2, 3
+
+    def handle(self, pkt):
+        fidx, fnsw = pkt[2], pkt[3]
+        fn, p = fnsw >> 4, pkt[4:]
+        fid = self.features[fidx] if fidx < len(self.features) else None
+        out = bytearray(16)
+        if fid == 0x2202 and fn == 1:
+            out[0:3] = bytes([0, 5, 0x0F])
+        elif fid == 0x2202 and fn == 2:
+            page = self.DPI_LIST[p[2] * 13:(p[2] + 1) * 13]
+            out[0:3 + len(page)] = bytes(p[0:3]) + page
+        elif fid == 0x2202 and fn == 5:
+            out[0:10] = struct.pack(">BHHHHB", 0, self.dpi, 800, self.dpi_y, 800, self.lod)
+        elif fid == 0x2202 and fn == 6:
+            _, self.dpi, self.dpi_y, self.lod = struct.unpack(">BHHB", p[:6])
+        elif fid == 0x8061 and fn == 1:
+            out[1] = 0x0F
+        elif fid == 0x8061 and fn == 2:
+            out[0] = self.rate
+        elif fid == 0x8061 and fn == 3:
+            if self.mode != 2:
+                return bytes([REPORT_LONG, pkt[1], 0xFF, fidx, fnsw, 2]) + bytes(14)
+            self.rate = p[0]
+        else:
+            return super().handle(pkt)
+        return bytes([REPORT_LONG, pkt[1], fidx, fnsw]) + bytes(out)
+
+
 class FakeKeyboard(FakeMouse):
     def __init__(self, index=1):
         super().__init__(index=index, name="G915 WIRELESS RGB MECHANICAL GAMING KEYBOARD")

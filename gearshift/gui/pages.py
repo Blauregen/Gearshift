@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 from .art import DeviceArt
 from ..config import bank_key, key_base
+from ..hidpp.features import DpiCaps
 from .widgets import (BatteryBadge, ColorField, DpiTrack, KeyCapture, KeyList, ModifierBar, Swatch, icon, pretty_key,
                       record_button)
 
@@ -1055,9 +1056,10 @@ class SensitivityView(QWidget):
         if d.get("values"):
             self.track.set_range(min(d["values"]), max(d["values"]), 50)
         elif d:
-            self.track.set_range(d["min"], d["max"], d["step"] or 50)
+            self.track.set_range(d["min"], d["max"], d["step"] or 50, DpiCaps(**d).clamp)
         s = self.store.settings(uid)
         self._loading = True
+        self.shift.setRange(min(50, self.track.lo), max(25600, self.track.hi))
         self.track.set_levels(s["dpi_levels"], min(s["dpi_index"], len(s["dpi_levels"]) - 1), s["dpi_shift"])
         self.shift.setValue(s["dpi_shift"])
         self.rate.clear()
