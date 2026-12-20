@@ -121,8 +121,22 @@ def test_channel_tab_eq_presets_spatial(window):
     g.mouseReleaseEvent(None)
     b = m["channels"]["chat"]["eq"][2]
     assert abs(b["freq"] - 150) < 2 and b["gain"] == 6.0 and t.band_btns.checkedId() == 2
-    assert t.spatial_box.isVisibleTo(t) and not t.spatial.isChecked()
-    t.spatial.setChecked(True)
-    assert m["channels"]["chat"]["spatial"] is True
-    p.show_tab("mic")
-    assert not p.channels["mic"].spatial_box.isVisibleTo(p.channels["mic"])
+    assert all(p.channels[c].spatial is None for c in ("chat", "aux", "mic"))
+    # spatial audio on Game and Media
+    p.show_tab("media")
+    sp = p.channels["media"].spatial
+    assert not sp.on.isChecked() and not sp.mode_btns["speaker"].isEnabled()
+    sp.on.setChecked(True)
+    assert m["channels"]["media"]["spatial"]["on"] is True and sp.mode_btns["speaker"].isEnabled()
+    sp.mode_btns["speaker"].click()
+    assert m["channels"]["media"]["spatial"]["mode"] == "speaker"
+    sp.sliders["immersion"][0].setValue(80)
+    sp.sliders["distance"][0].setValue(60)
+    sp.layout_view.moved.emit("side", 100)
+    got = m["channels"]["media"]["spatial"]
+    assert got["immersion"] == 80 and got["distance"] == 60 and got["side"] == 100
+    sp.reset.click()
+    assert m["channels"]["media"]["spatial"]["side"] == 90
+    p.show_tab("game")
+    g = p.channels["game"].spatial
+    assert g.on.isChecked() and g.mode_btns["headphone"].isChecked() and g.sliders["immersion"][0].value() == 30

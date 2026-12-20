@@ -51,6 +51,7 @@ QSlider::groove:vertical {{ width: 4px; background: {LINE}; border-radius: 2px; 
 QSlider::add-page:vertical {{ background: {LINE}; border-radius: 2px; }}
 QSlider::handle:vertical {{ background: {TEXT}; width: 14px; height: 14px; margin: 0 -5px; border-radius: 7px; }}
 QPushButton:disabled {{ color: {MUTED}; }}
+QPushButton:checked:disabled {{ background: {LINE}; color: {MUTED}; border-color: {MUTED}; }}
 QComboBox:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled {{ color: {MUTED}; }}
 QSlider::handle:disabled {{ background: {MUTED}; }}
 QSlider::sub-page:horizontal:disabled {{ background: {LINE}; }}

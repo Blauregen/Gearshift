@@ -66,7 +66,7 @@ class DemoClient:
             "enabled": True, "chatmix": 0,
             "channels": {"chat": {"volume": 80, "preset": "Voice clarity", "eq": voice},
                          "game": {"preset": "Footsteps", "eq": copy.deepcopy(PRESETS["output"]["Footsteps"]),
-                                  "spatial": True},
+                                  "spatial": {"on": True, "mode": "headphone", "immersion": 30, "distance": 20}},
                          "media": {"volume": 55, "device": "alsa_output.pci-0000_0c_00.4.analog-stereo"},
                          "aux": {"volume": 70, "mute": True},
                          "mic": {"preset": "Clear voice", "eq": copy.deepcopy(PRESETS["mic"]["Clear voice"])}},

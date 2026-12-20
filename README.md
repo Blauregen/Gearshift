@@ -57,9 +57,10 @@ Also supports the **SteelSeries Arctis Nova Pro Wireless** headset (see below).
   app from one channel to another and Gearshift remembers it: the next time the app plays, it
   goes to the same channel. Apps you haven't sorted play in Game. Each channel also has its own
   tab with a 10-band **parametric equalizer** (drag the points on the curve; peak, shelf, low/high
-  pass and notch bands), presets you can save, and, for the outputs, **virtual surround**: the
-  channel becomes a 7.1 output and is mixed down for headphones. Open it with **MIXER** at the
-  top of the window.
+  pass and notch bands) and presets you can save. Game and Media also get **spatial audio**:
+  the channel becomes a 7.1 output that is mixed down in *headphone* or *speaker* mode, tuned
+  between *Performance* and *Immersion* (room reflections) and by distance, and you can drag the
+  virtual speakers around your head. Open it with **MIXER** at the top of the window.
 - Works on **Wayland and X11**: buttons are remapped below the compositor (evdev/uinput).
 - **Tray icon:** closing the window keeps Gearshift in the tray, where you can open or quit
   it (turn this off in the gear menu). `gearshift --hidden` starts straight into the tray.
@@ -159,9 +160,10 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
 - The mixer runs one small PipeWire process per channel: a filter-chain (PipeWire's own
   filters, nothing extra to install) that plays into the channel's device (*Same as Master* /
   *Default output* = your default output from before). Gearshift computes the equalizer's filter
-  coefficients itself, so every EQ change is live. Virtual surround is a simple head model
-  (the far ear hears each speaker a little later and duller, rear speakers are duller still),
-  not an HRTF; switching it or a channel's device restarts only that channel. While the mixer
+  coefficients itself, so every EQ change is live. Spatial audio is a simple head model
+  (the far ear hears each speaker a little later and duller, rear speakers are duller still)
+  plus a few early reflections for Immersion, not an HRTF. Tuning it is live; switching it on
+  or off or changing a channel's device restarts only that channel. While the mixer
   runs, Game is the default output and Mic (Gearshift) the default input; apps are sent to
   their channel the way pavucontrol moves them (the `target.object` metadata, so it needs
   WirePlumber or another session manager). An app moved somewhere else by hand is left there.

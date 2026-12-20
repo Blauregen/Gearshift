@@ -187,37 +187,97 @@ def all_presets(cfg: dict, channel: str) -> dict:
     return out
 
 
-# ---------------------------------------------------------------- virtual surround
+# ---------------------------------------------------------------- spatial audio
 
+SPATIAL_CHANNELS = ("game", "media")
 SPEAKERS = ("FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR")
-AZIMUTH = {"FL": 30, "FR": -30, "FC": 0, "LFE": 0, "RL": 150, "RR": -150, "SL": 90, "SR": -90}
 HEAD = 0.0875          # m, radius
 SOUND = 343.0          # m/s
+SPATIAL_DEFAULT = {"on": False, "mode": "headphone", "immersion": 30, "distance": 20,
+                   "front": 30, "side": 90, "rear": 150}
+ANGLE_RANGE = {"front": (10, 60), "side": (60, 120), "rear": (120, 170)}
+# early reflections: (ms, from the other ear?, sign); later and wider the farther away
+REFLECTIONS = ((7.3, False, 1), (13.1, True, -1), (19.7, False, -1), (23.9, True, 1), (31.1, False, 1),
+               (37.7, True, -1))
 
 
-def ear_path(speaker: str, ear: str) -> tuple[float, float, float]:
-    """(delay s, high-shelf dB, gain) from a speaker to an ear: a spherical head (Woodworth
-    ITD), shadow on the far side, the pinna dulling sounds from behind."""
-    az = AZIMUTH[speaker]
+def spatial_settings(c: dict | None) -> dict:
+    """A channel's spatial settings, complete. Older configs stored just True/False."""
+    v = (c or {}).get("spatial")
+    v = {"on": True} if v is True else dict(v) if isinstance(v, dict) else {}
+    out = dict(SPATIAL_DEFAULT)
+    out.update({k: v[k] for k in SPATIAL_DEFAULT if k in v})
+    out["on"] = bool(out["on"])
+    out["mode"] = out["mode"] if out["mode"] in ("headphone", "speaker") else "headphone"
+    for k in ("immersion", "distance"):
+        out[k] = int(max(0, min(100, out[k])))
+    for k, (lo, hi) in ANGLE_RANGE.items():
+        out[k] = int(max(lo, min(hi, out[k])))
+    return out
+
+
+def azimuth(speaker: str, sp: dict) -> float:
+    """Degrees, 0 in front, positive to the left."""
+    side = {"FL": 1, "SL": 1, "RL": 1, "FR": -1, "SR": -1, "RR": -1}.get(speaker, 0)
+    key = {"F": "front", "S": "side", "R": "rear"}.get(speaker[0])
+    return side * sp[key] if side else 0.0
+
+
+def ear_path(speaker: str, ear: str, sp: dict | None = None) -> tuple[float, float, float]:
+    """(delay s, high-shelf dB, gain) from a speaker to an ear.
+    Headphones: a spherical head (Woodworth ITD), shadow on the far side, the pinna dulling
+    sounds from behind. Speakers: plain panning, the room does the rest.
+    Distance dulls everything a little; immersion softens the head shadow."""
+    sp = sp or spatial_settings({"spatial": True})
+    imm, dist = sp["immersion"] / 100, sp["distance"] / 100
+    air = -3.0 * dist
     if speaker == "LFE":
         return 0.0, 0.0, 0.3
+    az = azimuth(speaker, sp)
+    behind = abs(az) > 90
+    if sp["mode"] == "speaker":
+        pan = math.sin(math.radians(az)) * (1 if ear == "L" else -1)
+        g = math.sqrt((1 + pan) / 2) * (0.8 if behind else 1.0)
+        return 0.0, air + (-2.0 if behind else 0.0), round(g * 0.7, 4)
     if speaker == "FC":
-        return 0.0, 0.0, 0.45
+        return 0.0, air, 0.45
     theta = math.radians(az if ear == "L" else -az)        # > 0: on this ear's side
     lateral = abs(math.sin(theta))
-    shelf = -4.0 if abs(az) > 90 else 0.0
+    shelf = air + (-4.0 if behind else 0.0)
     if theta >= 0:
         delay, g = 0.0, 1.0
     else:
         t = abs(theta) if abs(theta) <= math.pi / 2 else math.pi - abs(theta)
         delay = HEAD / SOUND * (t + math.sin(t))
-        shelf -= 9.0 * lateral
-        g = 1.0 - 0.25 * lateral
-    return round(delay, 6), shelf, round(g * 0.6, 4)
+        shelf -= 9.0 * lateral * (1 - 0.5 * imm)
+        g = 1.0 - 0.25 * lateral * (1 - 0.5 * imm)
+    return round(delay, 6), round(shelf, 3), round(g * 0.7, 4)
 
 
 def _shelf(db: float):
     return biquad({"type": "highshelf", "freq": 1800.0, "gain": db, "q": 0.7, "on": True})
+
+
+DAMP = biquad({"type": "highshelf", "freq": 3000.0, "gain": -8.0, "q": 0.7, "on": True})
+
+
+def spatial_controls(sp: dict) -> dict:
+    """Every live control of the spatial part: name -> value (biquads: their 5 coefficients)."""
+    imm, dist = sp["immersion"] / 100, sp["distance"] / 100
+    out = {}
+    for k, spk in enumerate(SPEAKERS):
+        for ear in "LR":
+            delay, shelf, g = ear_path(spk, ear, sp)
+            out[f"d{spk}{ear}:Delay (s)"] = delay
+            out[f"s{spk}{ear}"] = _shelf(shelf)
+            out[f"mix{ear}:Gain {k + 1}"] = g
+    refl = (0.04 + 0.30 * imm) * (0.7 + 0.6 * dist)
+    for ear in "LR":
+        out[f"room{ear}:Gain 1"] = round(1 - 0.35 * dist, 4)
+        for k, (ms, _cross, sign) in enumerate(REFLECTIONS):
+            out[f"t{ear}{k}:Delay (s)"] = round(ms / 1000 * (0.6 + 0.8 * dist), 6)
+            out[f"room{ear}:Gain {k + 2}"] = round(sign * refl / (1 + 0.25 * k), 4)
+    return out
 
 
 # ---------------------------------------------------------------- pipewire config
@@ -253,7 +313,7 @@ def channel_settings(cfg: dict, channel: str) -> dict:
     c.setdefault("eq", None)
     c.setdefault("preset", None)
     c.setdefault("device", None)
-    c.setdefault("spatial", False)
+    c["spatial"] = spatial_settings(c)
     return c
 
 
@@ -274,37 +334,58 @@ def _eq_names(spatial: bool) -> list[tuple[str, int]]:
     return [(f"eq{i}", i) for i in range(len(BANDS))]
 
 
-def graph(eq, vol: float, spatial: bool) -> str:
-    """The filter.graph of a channel, its controls as they should start."""
+def _controls(node: str, ctl: dict, names) -> str:
+    return " ".join(f'"{n}" = {ctl[f"{node}:{n}"]}' for n in names)
+
+
+def graph(eq, vol: float, sp: dict | None) -> str:
+    """The filter.graph of a channel, its controls as they should start. sp: spatial
+    settings, or None for plain stereo."""
     coeffs = [biquad(b) for b in bands(eq)]
     nodes, links = [], []
     last = len(BANDS) - 1
-    if not spatial:
+    if not sp:
         nodes += [_raw(f"eq{i}", c) for i, c in enumerate(coeffs)]
         nodes.append(f'{{ type = builtin name = vol label = mixer control = {{ "Gain 1" = {vol} }} }}')
         links += [f'{{ output = "eq{i}:Out" input = "eq{i + 1}:In" }}' for i in range(last)]
         links.append(f'{{ output = "eq{last}:Out" input = "vol:In 1" }}')
         inputs, outputs = '"eq0:In"', '"vol:Out"'
     else:
-        for k, sp in enumerate(SPEAKERS):
-            nodes.append(f"{{ type = builtin name = c{sp} label = copy }}")
+        ctl = spatial_controls(sp)
+        # each speaker -> both ears (delay, head shadow) -> mixL / mixR
+        for k, spk in enumerate(SPEAKERS):
+            nodes.append(f"{{ type = builtin name = c{spk} label = copy }}")
             for ear in "LR":
-                delay, shelf, _g = ear_path(sp, ear)
-                nodes.append(f'{{ type = builtin name = d{sp}{ear} label = delay config = {{ "max-delay" = 0.002 }} '
-                             f'control = {{ "Delay (s)" = {delay} }} }}')
-                nodes.append(_raw(f"s{sp}{ear}", _shelf(shelf)))
-                links += [f'{{ output = "c{sp}:Out" input = "d{sp}{ear}:In" }}',
-                          f'{{ output = "d{sp}{ear}:Out" input = "s{sp}{ear}:In" }}',
-                          f'{{ output = "s{sp}{ear}:Out" input = "mix{ear}:In {k + 1}" }}']
+                nodes.append(f'{{ type = builtin name = d{spk}{ear} label = delay config = {{ "max-delay" = 0.002 }} '
+                             f'control = {{ {_controls(f"d{spk}{ear}", ctl, ["Delay (s)"])} }} }}')
+                nodes.append(_raw(f"s{spk}{ear}", ctl[f"s{spk}{ear}"]))
+                links += [f'{{ output = "c{spk}:Out" input = "d{spk}{ear}:In" }}',
+                          f'{{ output = "d{spk}{ear}:Out" input = "s{spk}{ear}:In" }}',
+                          f'{{ output = "s{spk}{ear}:Out" input = "mix{ear}:In {k + 1}" }}']
         for ear in "LR":
-            gains = " ".join(f'"Gain {k + 1}" = {ear_path(sp, ear)[2]}' for k, sp in enumerate(SPEAKERS))
+            gains = _controls(f"mix{ear}", ctl, [f"Gain {k + 1}" for k in range(len(SPEAKERS))])
             nodes.append(f"{{ type = builtin name = mix{ear} label = mixer control = {{ {gains} }} }}")
+            nodes.append(f"{{ type = builtin name = m{ear} label = copy }}")
+            links.append(f'{{ output = "mix{ear}:Out" input = "m{ear}:In" }}')
+        # the room: early reflections of both ears, duller, added to the direct sound
+        for ear in "LR":
+            other = "R" if ear == "L" else "L"
+            room = _controls(f"room{ear}", ctl, [f"Gain {k + 1}" for k in range(len(REFLECTIONS) + 1)])
+            nodes.append(f"{{ type = builtin name = room{ear} label = mixer control = {{ {room} }} }}")
+            links.append(f'{{ output = "m{ear}:Out" input = "room{ear}:In 1" }}')
+            for k, (_ms, cross, _sign) in enumerate(REFLECTIONS):
+                nodes.append(f'{{ type = builtin name = t{ear}{k} label = delay config = {{ "max-delay" = 0.06 }} '
+                             f'control = {{ {_controls(f"t{ear}{k}", ctl, ["Delay (s)"])} }} }}')
+                nodes.append(_raw(f"h{ear}{k}", DAMP))
+                links += [f'{{ output = "m{other if cross else ear}:Out" input = "t{ear}{k}:In" }}',
+                          f'{{ output = "t{ear}{k}:Out" input = "h{ear}{k}:In" }}',
+                          f'{{ output = "h{ear}{k}:Out" input = "room{ear}:In {k + 2}" }}']
             nodes += [_raw(f"eq{ear}{i}", c) for i, c in enumerate(coeffs)]
             nodes.append(f'{{ type = builtin name = vol{ear} label = mixer control = {{ "Gain 1" = {vol} }} }}')
-            links.append(f'{{ output = "mix{ear}:Out" input = "eq{ear}0:In" }}')
+            links.append(f'{{ output = "room{ear}:Out" input = "eq{ear}0:In" }}')
             links += [f'{{ output = "eq{ear}{i}:Out" input = "eq{ear}{i + 1}:In" }}' for i in range(last)]
             links.append(f'{{ output = "eq{ear}{last}:Out" input = "vol{ear}:In 1" }}')
-        inputs = " ".join(f'"c{sp}:In"' for sp in SPEAKERS)
+        inputs = " ".join(f'"c{spk}:In"' for spk in SPEAKERS)
         outputs = '"volL:Out" "volR:Out"'
     pad = " " * 20
     return ("filter.graph = {\n                nodes = [\n" + "\n".join(pad + n for n in nodes) +
@@ -313,8 +394,9 @@ def graph(eq, vol: float, spatial: bool) -> str:
             "\n            }")
 
 
-def config(channel: str, target: str | None, eq, vol: float, spatial: bool = False) -> str:
-    """A complete `pipewire -c` file for one channel."""
+def config(channel: str, target: str | None, eq, vol: float, sp: dict | None = None) -> str:
+    """A complete `pipewire -c` file for one channel (sp: spatial settings, or None)."""
+    spatial = bool(sp)
     name = node_name(channel)
     desc = LABELS[channel] + (" (Gearshift, 7.1)" if spatial else " (Gearshift)")
     target_prop = f'target.object = "{target}"' if target else ""
@@ -369,7 +451,7 @@ context.modules = [
         args = {{
             node.description = "{desc}"
             media.name = "{desc}"
-            {graph(eq, vol, spatial)}
+            {graph(eq, vol, sp)}
 {streams_}
         }}
     }}
@@ -377,14 +459,18 @@ context.modules = [
 """
 
 
-def props_params(eq, vol: float, spatial: bool = False, chunk: int = 24) -> list[str]:
+def props_params(eq, vol: float, sp: dict | None = None, chunk: int = 24, only_volume: bool = False) -> list[str]:
     """pw-cli set-param Props values for every control of one channel. In parts: pw-cli
     builds the value in a 1 KiB buffer and quietly sends nothing if it doesn't fit."""
-    coeffs = [biquad(b) for b in bands(eq)]
     pairs = []
-    for name, i in _eq_names(spatial):
-        pairs += _raw_params(name, coeffs[i])
-    pairs += [f'"{v}:Gain 1" {vol}' for v in (("volL", "volR") if spatial else ("vol",))]
+    if not only_volume:
+        coeffs = [biquad(b) for b in bands(eq)]
+        for name, i in _eq_names(bool(sp)):
+            pairs += _raw_params(name, coeffs[i])
+        if sp:
+            for name, v in spatial_controls(sp).items():
+                pairs += _raw_params(name, v) if isinstance(v, tuple) else [f'"{name}" {v}']
+    pairs += [f'"{v}:Gain 1" {vol}' for v in (("volL", "volR") if sp else ("vol",))]
     return ["{ params = [ " + " ".join(pairs[i:i + chunk]) + " ] }" for i in range(0, len(pairs), chunk)]
 
 
@@ -523,7 +609,8 @@ class Mixer:
 
     # ------------------------------------------------------------ control
     def wanted(self, cfg: dict) -> dict:
-        """channel -> (eq bands, gain) from the settings, master, ChatMix and the dial."""
+        """channel -> (eq bands, gain, spatial settings or None) from the settings, master,
+        ChatMix and the dial."""
         master = channel_settings(cfg, "master")
         mfactor = gain(master["volume"], master["mute"])
         game, chat = self.dial if self.dial else chatmix_split(cfg.get("chatmix", 0))
@@ -535,7 +622,8 @@ class Mixer:
                 factor *= gain(game)
             elif ch == "chat":
                 factor *= gain(chat)
-            out[ch] = (bands(c["eq"]), gain(c["volume"], c["mute"], factor))
+            sp = spatial_settings(c) if ch in SPATIAL_CHANNELS else None
+            out[ch] = (bands(c["eq"]), gain(c["volume"], c["mute"], factor), sp if sp and sp["on"] else None)
         return out
 
     def device_for(self, cfg: dict, ch: str, dump: list):
@@ -562,7 +650,7 @@ class Mixer:
         started = []
         for ch in CHANNELS:
             target = self.device_for(cfg, ch, dump)
-            spatial = bool(channel_settings(cfg, ch)["spatial"]) and ch in OUTPUTS
+            spatial = want[ch][2] is not None
             cur = self.procs.get(ch)
             if cur and cur["proc"].poll() is None and cur["target"] == target and cur["spatial"] == spatial:
                 continue
@@ -601,7 +689,7 @@ class Mixer:
         fd, path = tempfile.mkstemp(prefix=f"gearshift-mixer-{ch}-", suffix=".conf",
                                     dir=os.environ.get("XDG_RUNTIME_DIR") or None)
         with os.fdopen(fd, "w") as f:
-            f.write(config(ch, target, want[0], want[1], spatial))
+            f.write(config(ch, target, *want))
         proc = self.popen(["pipewire", "-c", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.procs[ch] = {"proc": proc, "path": path, "target": target, "spatial": spatial}
         self.applied[ch] = want
@@ -633,9 +721,8 @@ class Mixer:
             if nid is None:
                 continue
             old = self.applied.get(ch)
-            parts = props_params(*w, self.procs[ch]["spatial"])
-            if old and old[0] == w[0]:
-                parts = parts[-1:]               # only the volume changed: it is in the last part
+            # only the volume changed: send just that
+            parts = props_params(*w, only_volume=bool(old and old[0] == w[0] and old[2] == w[2]))
             r = None
             for part in parts:
                 r = self.run(["pw-cli", "set-param", str(nid), "Props", part], capture_output=True, timeout=5)

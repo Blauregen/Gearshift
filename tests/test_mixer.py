@@ -148,18 +148,43 @@ def test_config_files():
     assert '"Gain 1" = 0.5' in conf and "media.class = Audio/Sink" in conf
     mic = MX.config("mic", MIC, None, 1.0)
     assert "media.class = Audio/Source" in mic and f'target.object = "{MIC}"' in mic
-    spatial = MX.config("game", HEADSET, None, 1.0, spatial=True)
+    sp = MX.spatial_settings({"spatial": True})
+    spatial = MX.config("game", HEADSET, None, 1.0, sp)
     assert "audio.position = [ FL FR FC LFE RL RR SL SR ]" in spatial and "Game (Gearshift, 7.1)" in spatial
-    assert spatial.count("label = delay") == 16 and spatial.count("label = bq_raw") == 16 + 20
-    # far ear: later and duller than the near one; rear speakers duller still
-    assert MX.ear_path("FL", "L")[0] == 0 and MX.ear_path("FL", "R")[0] > 0
-    assert MX.ear_path("SL", "R")[0] > MX.ear_path("FL", "R")[0] and MX.ear_path("RL", "L")[1] < 0
+    # 16 speaker->ear paths + 12 reflections; their shelves and dampers, and both ears' EQ
+    assert spatial.count("label = delay") == 16 + 12 and spatial.count("label = bq_raw") == 16 + 12 + 20
     # pw-cli only takes about 1 KiB per value: the controls go in parts
-    parts = MX.props_params(None, 0.5, spatial=True)
+    parts = MX.props_params(None, 0.5, sp)
     assert len(parts) > 1 and all(len(p) < 1000 for p in parts) and parts[-1].endswith('"volR:Gain 1" 0.5 ] }')
+    assert MX.props_params(None, 0.5, sp, only_volume=True) == ['{ params = [ "volL:Gain 1" 0.5 "volR:Gain 1" 0.5 ] }']
     assert MX.gain(50) == 0.125 and MX.gain(80, mute=True) == 0 and MX.gain(100, factor=0.5) == 0.5
     assert MX.chatmix_split(0) == (100, 100) and MX.chatmix_split(40) == (60, 100) and MX.chatmix_split(-30) == (100, 70)
     assert all(MX.chatmix_pos(*MX.chatmix_split(p)) == p for p in (-100, -30, 0, 40, 100))
+
+
+def test_spatial_model():
+    assert MX.spatial_settings({"spatial": True})["on"] and not MX.spatial_settings({})["on"]
+    sp = MX.spatial_settings({"spatial": {"on": True, "front": 5, "mode": "nope", "immersion": 400}})
+    assert sp["front"] == 10 and sp["mode"] == "headphone" and sp["immersion"] == 100
+    sp = MX.spatial_settings({"spatial": {"on": True, "immersion": 0, "distance": 0}})
+    # far ear: later and duller than the near one; sides later than the front; rear duller
+    assert MX.ear_path("FL", "L", sp)[0] == 0 and MX.ear_path("FL", "R", sp)[0] > 0
+    assert MX.ear_path("SL", "R", sp)[0] > MX.ear_path("FL", "R", sp)[0]
+    assert MX.ear_path("RL", "L", sp)[1] < MX.ear_path("FL", "L", sp)[1]
+    # speaker positions move the sound: wider front speakers reach the far ear later
+    wide = dict(sp, front=60)
+    assert MX.ear_path("FL", "R", wide)[0] > MX.ear_path("FL", "R", sp)[0]
+    # immersion softens the head shadow and brings in the room
+    imm = dict(sp, immersion=100)
+    assert MX.ear_path("SL", "R", imm)[1] > MX.ear_path("SL", "R", sp)[1]
+    assert abs(MX.spatial_controls(imm)["roomL:Gain 2"]) > abs(MX.spatial_controls(sp)["roomL:Gain 2"])
+    # distance: quieter direct sound, later reflections
+    far = dict(sp, distance=100)
+    assert MX.spatial_controls(far)["roomL:Gain 1"] < 1 and \
+        MX.spatial_controls(far)["tL0:Delay (s)"] > MX.spatial_controls(sp)["tL0:Delay (s)"]
+    # speaker mode: no head delays, plain panning
+    spk = dict(sp, mode="speaker")
+    assert MX.ear_path("SL", "R", spk)[0] == 0 and MX.ear_path("FL", "L", spk)[2] > MX.ear_path("FL", "R", spk)[2]
 
 
 def test_presets():
@@ -235,13 +260,20 @@ def test_start_route_change_stop():
     assert 'target.object = "alsa_output.pci.analog-stereo"' in pw.configs["media"]
     assert pw.procs["chat"] is chat_proc and m.target("game") == HEADSET
     assert pw.channel_of(ff) == "media"
-    # virtual surround: Game starts again as a 7.1 output
-    cfg["channels"]["game"] = {"spatial": True}
+    # virtual surround: Game starts again as a 7.1 output; not on Chat
+    cfg["channels"]["game"] = {"spatial": {"on": True}}
+    cfg["channels"]["chat"]["spatial"] = {"on": True}
+    game_proc, chat_proc = pw.procs["game"], pw.procs["chat"]
     m.apply(cfg)
     assert "audio.channels = 8" in pw.configs["game"] and m.procs["game"]["spatial"]
-    cfg["channels"]["game"]["volume"] = 50
+    assert pw.procs["chat"] is chat_proc and not m.procs["chat"]["spatial"]
+    # its tuning changes live, without starting it again
+    game_proc = pw.procs["game"]
+    cfg["channels"]["game"] = {"volume": 50, "spatial": {"on": True, "distance": 100, "front": 45}}
     m.apply(cfg)
+    assert pw.procs["game"] is game_proc
     assert pw.control("game", "volL:Gain 1") == pw.control("game", "volR:Gain 1") > 0
+    assert pw.control("game", "tL0:Delay (s)") == MX.spatial_controls(MX.spatial_settings(cfg["channels"]["game"]))["tL0:Delay (s)"]
 
     # off: the old defaults come back, apps it moved are let go
     cfg["enabled"] = False

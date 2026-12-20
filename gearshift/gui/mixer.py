@@ -371,6 +371,168 @@ class EqGraph(QWidget):
         self.changed.emit()
 
 
+class SpeakerLayout(QWidget):
+    """The virtual speakers around your head. Drag one to move it (its pair follows)."""
+    moved = Signal(str, int)          # "front" | "side" | "rear", degrees
+    SPOTS = (("FL", "front", 1), ("FR", "front", -1), ("SL", "side", 1), ("SR", "side", -1),
+             ("RL", "rear", 1), ("RR", "rear", -1))
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(240, 240)
+        self.sp = MX.spatial_settings({})
+        self.color = QColor(ACCENT)
+        self._drag = None
+
+    def _pos(self, az: float) -> QPointF:
+        c, r = QPointF(self.width() / 2, self.height() / 2), self.width() / 2 - 26
+        a = math.radians(az)
+        return QPointF(c.x() - r * math.sin(a), c.y() - r * math.cos(a))
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        c = QPointF(self.width() / 2, self.height() / 2)
+        r = self.width() / 2 - 4
+        p.setPen(Qt.NoPen); p.setBrush(QColor(PANEL_2)); p.drawEllipse(c, r, r)
+        p.setPen(QPen(QColor(LINE), 1)); p.setBrush(Qt.NoBrush); p.drawEllipse(c, r - 22, r - 22)
+        # the head, looking up
+        p.setPen(QPen(QColor(TEXT), 1.5)); p.setBrush(QColor(LINE))
+        p.drawEllipse(c, 16, 18)
+        nose = QPainterPath(); nose.moveTo(c.x() - 5, c.y() - 16); nose.lineTo(c.x(), c.y() - 25)
+        nose.lineTo(c.x() + 5, c.y() - 16)
+        p.drawPath(nose)
+        p.drawEllipse(QPointF(c.x() - 17, c.y()), 3, 6); p.drawEllipse(QPointF(c.x() + 17, c.y()), 3, 6)
+        small = QFont(); small.setPointSize(7); small.setBold(True); p.setFont(small)
+        on = self.isEnabled() and self.sp["on"]
+        spots = [("C", 0.0)] + [(n, side * self.sp[key]) for n, key, side in self.SPOTS]
+        for name, az in spots:
+            pt = self._pos(az)
+            p.setPen(QPen(self.color if on else QColor(MUTED), 1.5))
+            p.setBrush(QColor(self.color).darker(250) if on else QColor(PANEL_2))
+            p.drawRoundedRect(QRectF(pt.x() - 13, pt.y() - 11, 26, 22), 5, 5)
+            p.setPen(QColor(TEXT if on else MUTED))
+            p.drawText(QRectF(pt.x() - 13, pt.y() - 11, 26, 22), Qt.AlignCenter, name)
+
+    def _hit(self, pos):
+        for name, key, side in self.SPOTS:
+            if (self._pos(side * self.sp[key]) - QPointF(pos)).manhattanLength() < 20:
+                return key, side
+        return None
+
+    def mousePressEvent(self, e):
+        self._drag = self._hit(e.position())
+
+    def mouseMoveEvent(self, e):
+        if not self._drag:
+            return
+        key, side = self._drag
+        c = QPointF(self.width() / 2, self.height() / 2)
+        d = e.position() - c
+        az = math.degrees(math.atan2(-d.x(), -d.y())) * side        # this side's angle
+        lo, hi = MX.ANGLE_RANGE[key]
+        value = int(max(lo, min(hi, round(az))))
+        if value != self.sp[key]:
+            self.sp[key] = value
+            self.update()
+            self.moved.emit(key, value)
+
+    def mouseReleaseEvent(self, _):
+        self._drag = None
+
+
+class SpatialPanel(QWidget):
+    """Spatial audio of Game or Media: on/off, headphone or speaker mode, tuning and where
+    the virtual speakers stand."""
+    changed = Signal(bool)            # True: commit now, False: save soon (a slider moving)
+
+    def __init__(self, ch: str):
+        super().__init__()
+        self.ch = ch
+        self.sp = MX.spatial_settings({})
+        self.setObjectName("panel")
+        l = QVBoxLayout(self); l.setContentsMargins(18, 14, 18, 14); l.setSpacing(10)
+        head = QHBoxLayout(); head.setSpacing(0)
+        self.on = QCheckBox("SPATIAL AUDIO")
+        self.on.setStyleSheet("font-size:15px; font-weight:700; letter-spacing:2px;")
+        self.on.toggled.connect(lambda v: self._set("on", bool(v), True))
+        head.addWidget(self.on); head.addStretch(1)
+        self.modes = QButtonGroup(self)
+        self.mode_btns = {}
+        for mode, text in (("headphone", "HEADPHONE MODE"), ("speaker", "SPEAKER MODE")):
+            b = QPushButton(text); b.setCheckable(True)
+            b.clicked.connect(lambda _=False, m=mode: self._set("mode", m, True))
+            self.modes.addButton(b); head.addWidget(b); self.mode_btns[mode] = b
+        l.addLayout(head)
+        body = QHBoxLayout(); body.setSpacing(28)
+        self.layout_view = SpeakerLayout(); self.layout_view.color = QColor(COLORS[ch])
+        self.layout_view.moved.connect(lambda k, v: self._set(k, v, False))
+        left = QVBoxLayout(); left.addWidget(self.layout_view)
+        self.reset = QPushButton("RESET POSITIONS"); self.reset.clicked.connect(self._reset)
+        left.addWidget(self.reset, 0, Qt.AlignHCenter)
+        body.addLayout(left)
+        right = QVBoxLayout(); right.setSpacing(8)
+        right.addWidget(_label("TUNING", "h2"))
+        self.mode_note = _label("", "muted"); self.mode_note.setWordWrap(True)
+        right.addWidget(self.mode_note)
+        self.sliders = {}
+        for key, left_text, right_text in (("immersion", "Performance", "Immersion"), ("distance", "Near", "Far")):
+            row = QHBoxLayout(); row.setSpacing(12)
+            a = _label(left_text, "muted"); a.setMinimumWidth(90)
+            sl = QSlider(Qt.Horizontal); sl.setRange(0, 100)
+            sl.valueChanged.connect(lambda v, k=key: self._set(k, int(v), False))
+            b = _label(right_text, "muted"); b.setMinimumWidth(80)
+            val = _label("", "muted"); val.setMinimumWidth(40)
+            row.addWidget(a); row.addWidget(sl, 1); row.addWidget(b); row.addWidget(val)
+            right.addLayout(row)
+            self.sliders[key] = (sl, val)
+        right.addWidget(_label("Performance keeps sounds dry and sharp, best for hearing where footsteps come from. "
+                               "Immersion adds the room around you, for story games and films. Distance moves the "
+                               "speakers away from you. Drag a speaker on the left to move it.", "muted"))
+        right.itemAt(right.count() - 1).widget().setWordWrap(True)
+        right.addStretch(1)
+        body.addLayout(right, 1)
+        l.addLayout(body)
+
+    def load(self, sp: dict):
+        self.sp = dict(sp)
+        self.layout_view.sp = self.sp
+        for w in [self.on] + [s for s, _ in self.sliders.values()]:
+            w.blockSignals(True)
+        self.on.setChecked(self.sp["on"])
+        for key, (sl, val) in self.sliders.items():
+            sl.setValue(self.sp[key]); val.setText(str(self.sp[key]))
+        for w in [self.on] + [s for s, _ in self.sliders.values()]:
+            w.blockSignals(False)
+        self.mode_btns[self.sp["mode"]].setChecked(True)
+        self._show()
+
+    def _show(self):
+        on = self.sp["on"]
+        for w in list(self.mode_btns.values()) + [self.reset] + [s for s, _ in self.sliders.values()]:
+            w.setEnabled(on)
+        self.layout_view.update()
+        self.mode_note.setText(
+            f"\u201c{LABELS[self.ch].title()} (Gearshift)\u201d becomes a 7.1 output that games and films can play "
+            "surround into. " + ("Headphone mode places the speakers around your head: each one reaches the far ear "
+                                 "a little later and duller, the ones behind you duller still."
+                                 if self.sp["mode"] == "headphone" else
+                                 "Speaker mode folds the 7.1 down for two speakers in front of you."))
+
+    def _set(self, key, value, now: bool):
+        self.sp[key] = value
+        if key in self.sliders:
+            self.sliders[key][1].setText(str(value))
+        self._show()
+        self.changed.emit(now)
+
+    def _reset(self):
+        for k in ("front", "side", "rear"):
+            self.sp[k] = MX.SPATIAL_DEFAULT[k]
+        self.layout_view.sp = self.sp
+        self._show()
+        self.changed.emit(True)
+
+
 class ChannelTab(QWidget):
     """Equalizer, presets and virtual surround of one channel."""
 
@@ -395,7 +557,9 @@ class ChannelTab(QWidget):
         box = QWidget(); box.setObjectName("panel")
         bl = QVBoxLayout(box); bl.setContentsMargins(18, 14, 18, 14); bl.setSpacing(10)
         bl.addWidget(_label("EQUALIZER", "h2"))
-        self.graph = EqGraph(); self.graph.color = QColor(COLORS[ch])
+        self.graph = EqGraph()
+        if ch in MX.SPATIAL_CHANNELS:
+            self.graph.setMinimumHeight(190); self.graph.color = QColor(COLORS[ch])
         self.graph.changed.connect(self._graph_changed)
         self.graph.selected.connect(self._select)
         bl.addWidget(self.graph, 1)
@@ -425,20 +589,10 @@ class ChannelTab(QWidget):
                             "narrower.", "muted"))
         l.addWidget(box, 1)
 
-        self.spatial_box = QWidget(); self.spatial_box.setObjectName("panel")
-        sl = QVBoxLayout(self.spatial_box); sl.setContentsMargins(18, 14, 18, 14); sl.setSpacing(6)
-        sl.addWidget(_label("SPATIAL AUDIO", "h2"))
-        self.spatial = QCheckBox("Virtual surround (7.1 for headphones)")
-        self.spatial.toggled.connect(self._spatial)
-        sl.addWidget(self.spatial)
-        note = _label(f"\u201c{LABELS[ch].title()} (Gearshift)\u201d becomes a 7.1 output, so games can play "
-                      "surround into it, and Gearshift mixes the speakers down for headphones: each one reaches "
-                      "the far ear a little later and duller, the rear ones duller still. Turning it on or off "
-                      "restarts this channel for a moment.", "muted")
-        note.setWordWrap(True)
-        sl.addWidget(note)
-        l.addWidget(self.spatial_box)
-        self.spatial_box.setVisible(ch in OUTPUTS)
+        self.spatial = SpatialPanel(ch) if ch in MX.SPATIAL_CHANNELS else None
+        if self.spatial:
+            self.spatial.changed.connect(self._spatial)
+            l.addWidget(self.spatial)
 
     @property
     def c(self) -> dict:
@@ -453,7 +607,8 @@ class ChannelTab(QWidget):
         self.delete.setEnabled(bool(name) and name not in MX.PRESETS[MX.preset_kind(self.ch)])
         self.graph.bands = MX.bands(self.c.get("eq"))
         self.graph.update()
-        self.spatial.setChecked(bool(self.c.get("spatial")))
+        if self.spatial:
+            self.spatial.load(MX.spatial_settings(self.c))
         self._loading = False
         self._select(self.graph.sel)
 
@@ -536,11 +691,14 @@ class ChannelTab(QWidget):
                 c["preset"] = None
         self.page.store.commit()
 
-    def _spatial(self, on):
+    def _spatial(self, now: bool):
         if self._loading:
             return
-        self.c["spatial"] = bool(on)
-        self.page.store.commit()
+        self.c["spatial"] = dict(self.spatial.sp)
+        if now:
+            self.page.store.commit()
+        else:
+            self.page.store.save_later()
 
 
 # ====================================================================== the page
