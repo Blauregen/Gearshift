@@ -1,2 +1,2 @@
 """Gearshift - Logitech G device control for Linux."""
-__version__ = "0.8.2"
+__version__ = "0.9.0"
