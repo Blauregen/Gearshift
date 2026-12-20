@@ -1113,8 +1113,12 @@ EQ_PRESETS = {
     "Footsteps (FPS)": lambda hz: -4 if hz < 200 else -1 if hz < 800 else 4 if hz < 6000 else 2,
     "Voice": lambda hz: -3 if hz < 200 else 0 if hz < 800 else 3 if hz < 4000 else 0,
 }
-AUTO_OFF = [(None, "Headset default"), (0, "Never"), (5, "5 minutes"), (10, "10 minutes"),
+AUTO_OFF = [(None, "Headset default"), (0, "Never"), (1, "1 minute"), (5, "5 minutes"), (10, "10 minutes"),
             (15, "15 minutes"), (30, "30 minutes"), (60, "1 hour")]
+AUTO_OFF_DEFAULT = [None, 0, 5, 10, 15, 30, 60]     # what HID++ headsets offer
+SIDETONE_STEP_NAMES = {4: ["Off", "Low", "Medium", "High"]}
+ANC = [(None, "Headset default"), ("off", "Off"), ("transparency", "Transparency"),
+       ("on", "Noise cancelling")]
 
 
 def hz_label(hz: int) -> str:
@@ -1141,11 +1145,41 @@ class AudioView(QWidget):
         self.side = QSlider(Qt.Horizontal); self.side.setRange(0, 100); self.side.setFixedWidth(360)
         self.side_val = label("", "muted"); self.side_val.setMinimumWidth(40)
         self.side.valueChanged.connect(self._sidetone)
+        # headsets with a few fixed steps (Arctis Nova Pro: off/low/medium/high) get a list
+        self.side_steps = QComboBox(); self.side_steps.currentIndexChanged.connect(self._sidetone)
         sl.addWidget(label("SIDETONE", "h2"))
-        sl.addWidget(hbox(self.side_on, "stretch"))
-        sl.addWidget(hbox(self.side, self.side_val, "stretch"))
+        sl.addWidget(hbox(self.side_on, self.side_steps, "stretch"))
+        self.side_row = hbox(self.side, self.side_val, "stretch")
+        sl.addWidget(self.side_row)
         sl.addWidget(label("How much of your own voice you hear in the headset", "muted"))
         l.addWidget(self.side_box)
+
+        self.anc_box = QWidget(); al = QVBoxLayout(self.anc_box); al.setContentsMargins(0, 16, 0, 0)
+        self.anc = QComboBox()
+        for value, text in ANC:
+            self.anc.addItem(text, value)
+        self.anc.currentIndexChanged.connect(self._anc)
+        self.transp = QSlider(Qt.Horizontal); self.transp.setRange(1, 10); self.transp.setFixedWidth(240)
+        self.transp_val = label("", "muted"); self.transp_val.setMinimumWidth(40)
+        self.transp.valueChanged.connect(self._transparency)
+        self.transp_row = hbox(label("Transparency level", "muted"), self.transp, self.transp_val, "stretch")
+        al.addWidget(label("NOISE CANCELLING", "h2"))
+        al.addWidget(hbox(self.anc, "stretch"))
+        al.addWidget(self.transp_row)
+        al.addWidget(label("Noise cancelling blocks out the room; transparency lets it in", "muted"))
+        l.addWidget(self.anc_box)
+
+        self.mix_box = QWidget(); ml = QVBoxLayout(self.mix_box); ml.setContentsMargins(0, 16, 0, 0)
+        self.mix_on = QCheckBox("Use the ChatMix dial"); self.mix_on.toggled.connect(self._chatmix)
+        self.mix_now = label("", "muted")
+        self.mix_note = label(
+            "Gearshift adds two outputs, Game and Chat, that play into the headset, and the dial balances them.\n"
+            "Game becomes your default output; pick Chat as the output in Discord or TeamSpeak.\n"
+            "Needs PipeWire. When this is off, the dial is a volume knob.", "muted")
+        ml.addWidget(label("CHATMIX", "h2"))
+        ml.addWidget(hbox(self.mix_on, self.mix_now, "stretch"))
+        ml.addWidget(self.mix_note)
+        l.addWidget(self.mix_box)
 
         self.eq_box = QWidget(); el = QVBoxLayout(self.eq_box); el.setContentsMargins(0, 16, 0, 0)
         self.eq_on = QCheckBox("Set equalizer"); self.eq_on.toggled.connect(self._eq_toggled)
@@ -1188,6 +1222,27 @@ class AudioView(QWidget):
         self.side.setValue(s["sidetone"] if s.get("sidetone") is not None else 0)
         self.side.setEnabled(s.get("sidetone") is not None)
         self.side_val.setText(f"{self.side.value()}%")
+        steps = audio.get("sidetone_steps")
+        self.side_steps.clear()
+        for i, name in enumerate(SIDETONE_STEP_NAMES.get(steps) or
+                                 [f"{round(i * 100 / (steps - 1))}%" for i in range(steps or 0)]):
+            self.side_steps.addItem(name, round(i * 100 / (steps - 1)))
+        if steps:
+            cur = s.get("sidetone") or 0
+            self.side_steps.setCurrentIndex(min(range(steps), key=lambda i: abs(self.side_steps.itemData(i) - cur)))
+        self.side_steps.setVisible(bool(steps))
+        self.side_steps.setEnabled(s.get("sidetone") is not None)
+        self.side_row.setVisible(not steps)
+        self.steps = steps
+        self.anc_box.setVisible(bool(audio.get("anc")))
+        self.anc.setCurrentIndex(max(0, self.anc.findData(s.get("anc"))))
+        self.transp.setValue(s.get("transparency") or 5)
+        self.transp_val.setText(str(self.transp.value()))
+        self.transp_row.setVisible(s.get("anc") == "transparency")
+        self.mix_box.setVisible(bool(audio.get("chatmix")))
+        self.mix_on.setChecked(bool(s.get("chatmix")))
+        mix = dev.get("chatmix")
+        self.mix_now.setText(f"Game {mix['game']}%  \u00b7  Chat {mix['chat']}%" if mix and s.get("chatmix") else "")
         self.eq_info = audio.get("eq")
         self.eq_box.setVisible(bool(self.eq_info))
         soft = bool(self.eq_info and self.eq_info.get("software"))
@@ -1200,6 +1255,11 @@ class AudioView(QWidget):
         self.eq_on.setChecked(s.get("eq") is not None)
         self._show_gains(s.get("eq"))
         self.off_box.setVisible(bool(audio.get("auto_off")))
+        choices = [None] + list(audio.get("auto_off_choices") or AUTO_OFF_DEFAULT[1:])
+        self.auto_off.clear()
+        for minutes, text in AUTO_OFF:
+            if minutes in choices:
+                self.auto_off.addItem(text, minutes)
         self.auto_off.setCurrentIndex(max(0, self.auto_off.findData(s.get("auto_off"))))
         if s.get("auto_off") is not None and self.auto_off.findData(s["auto_off"]) < 0:
             self.auto_off.addItem(f"{s['auto_off']} minutes", s["auto_off"])
@@ -1266,9 +1326,34 @@ class AudioView(QWidget):
     def _sidetone(self, *_):
         self.side_val.setText(f"{self.side.value()}%")
         self.side.setEnabled(self.side_on.isChecked())
+        self.side_steps.setEnabled(self.side_on.isChecked())
         if self._loading:
             return
-        self.store.settings(self.uid)["sidetone"] = self.side.value() if self.side_on.isChecked() else None
+        value = self.side_steps.currentData() if getattr(self, "steps", None) else self.side.value()
+        self.store.settings(self.uid)["sidetone"] = value if self.side_on.isChecked() else None
+        self.store.commit()
+
+    def _anc(self, _i):
+        mode = self.anc.currentData()
+        self.transp_row.setVisible(mode == "transparency")
+        if self._loading:
+            return
+        s = self.store.settings(self.uid)
+        s["anc"] = mode
+        s["transparency"] = self.transp.value() if mode == "transparency" else None
+        self.store.commit()
+
+    def _transparency(self, v):
+        self.transp_val.setText(str(v))
+        if self._loading or self.anc.currentData() != "transparency":
+            return
+        self.store.settings(self.uid)["transparency"] = v
+        self.store.commit()
+
+    def _chatmix(self, on):
+        if self._loading:
+            return
+        self.store.settings(self.uid)["chatmix"] = True if on else None
         self.store.commit()
 
     def _auto_off(self, _i):

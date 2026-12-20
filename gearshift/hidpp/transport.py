@@ -119,8 +119,11 @@ class HidrawTransport:
     the registered listeners.
     """
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, report_ids=None):
+        """report_ids: the first bytes of the packets to keep (default: the HID++ reports).
+        Other vendors' devices (SteelSeries) use their own report ids on the same kind of node."""
         self.path = path
+        self.report_ids = frozenset(report_ids if report_ids is not None else REPORT_SIZES)
         self.long_only = False      # set for long-report-only nodes: every request goes out long
         self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         self._lock = threading.Lock()
@@ -150,7 +153,7 @@ class HidrawTransport:
                 data = os.read(self.fd, 64)
             except OSError:
                 break  # device unplugged
-            if not data or data[0] not in REPORT_SIZES:
+            if not data or data[0] not in self.report_ids:
                 continue
             self._dispatch(bytes(data))
         self._closed = True

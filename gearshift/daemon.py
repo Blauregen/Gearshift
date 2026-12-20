@@ -1,6 +1,6 @@
 """gearshiftd - background service.
 
-  * keeps track of Logitech devices (hotplug, receivers)
+  * keeps track of Logitech devices (hotplug, receivers) and SteelSeries base stations
   * applies the profile of the focused app (Hyprland)
   * runs button assignments, G-Shift, G-keys and macros
   * serves the GUI over a unix socket (JSON lines)
@@ -23,11 +23,13 @@ from .config import Config, bank_key, key_base
 from .hidpp import features as F
 from .hidpp.device import FeatureMissing, HidppError
 from .hidpp.manager import DeviceManager, GDevice
+from .steelseries import NovaProWireless, SteelSeriesManager
 
 log = logging.getLogger("gearshiftd")
 
 SOCKET_PATH = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "gearshift.sock")
 HW_ERRORS = (HidppError, FeatureMissing, TimeoutError, OSError)
+SS_ERRORS = (TimeoutError, OSError)
 
 
 def _hex_color(s: str) -> tuple[int, int, int]:
@@ -90,6 +92,13 @@ class Daemon:
             self.updates = None
         from .softeq import SoftEq
         self.softeq = SoftEq()
+        from .chatmix import ChatMix
+        self.chatmix = ChatMix()
+        self.ss = SteelSeriesManager()           # SteelSeries base stations (own protocol)
+        self.ss.on_event = self._on_ss_event
+        self.ss_chatmix: set[str] = set()        # base stations whose dial we switched to ChatMix
+        self._mix_pending: dict[str, tuple] = {}
+        self._mix_lock = threading.Lock()
 
     # ------------------------------------------------------------ applying
     def apply_profile(self, profile: str | None = None, only: GDevice | None = None) -> None:
@@ -99,10 +108,13 @@ class Daemon:
                     log.info("profile -> %s", profile)
                 self.profile = profile
                 self.dpi_index.clear()
-            devs = [only] if only else list(self.mgr.devices.values())
+            devs = [only] if only else list(self.mgr.devices.values()) + list(self.ss.devices.values())
             for g in devs:
                 s = self.cfg.device_settings(self.profile, g.uid)
-                self._apply_device(g, s)
+                if isinstance(g, NovaProWireless):
+                    self._apply_steelseries(g, s)
+                else:
+                    self._apply_device(g, s)
 
     def _apply_device(self, g: GDevice, s: dict) -> None:
         def attempt(what, fn):
@@ -347,6 +359,120 @@ class Daemon:
                 self.apply_profile(only=g)
             threading.Thread(target=wake, daemon=True).start()
 
+    # ------------------------------------------------------------ SteelSeries headsets
+    SS_SETTINGS = ("sidetone", "eq", "anc", "transparency", "auto_off")
+
+    def _apply_steelseries(self, d: NovaProWireless, s: dict) -> None:
+        """Same rules as HID++ headsets: unset (None) leaves the headset's own value, the
+        first change remembers the old value, and it goes back when no longer wanted."""
+        self._apply_chatmix(d, bool(s.get("chatmix")))
+        if not d.online:
+            return               # set when the headset is switched on (battery event)
+        orig = self.audio_orig.setdefault(d.uid, {})
+        for name, (read, write) in d.ops().items():
+            want = s.get(name)
+            try:
+                if want is None:
+                    if name in orig:
+                        write(orig.pop(name))
+                    continue
+                if name not in orig:
+                    orig[name] = read()
+                write(want)
+            except SS_ERRORS as ex:
+                log.warning("%s: %s failed: %s", d.name, name, ex)
+
+    def _apply_chatmix(self, d: NovaProWireless, on: bool) -> None:
+        """On: the dial reports its position and Gearshift mixes Game and Chat outputs.
+        Without PipeWire it stays off, so the dial never ends up doing nothing."""
+        try:
+            if on:
+                if d.uid in self.chatmix.running:
+                    return
+                from .softeq import find_sink
+                target = find_sink(self.chatmix.dump(), 0x1038, d.info.pid) if self.chatmix.available else None
+                if not target:
+                    log.warning("%s: ChatMix needs PipeWire (pw-loopback) and the headset's audio "
+                                "output; leaving the dial alone", d.name)
+                    return
+                if d.uid not in self.ss_chatmix:
+                    d.set_chatmix(True)
+                    self.ss_chatmix.add(d.uid)
+                mix = d.mix
+                if mix is None:
+                    try:
+                        mix = d.mix = d.get_mix()
+                    except SS_ERRORS:
+                        mix = (100, 100)
+                self.chatmix.start(d.uid, d.name, target, mix)
+            else:
+                self._stop_chatmix(d)
+        except SS_ERRORS as ex:
+            log.warning("%s: ChatMix failed: %s", d.name, ex)
+
+    def _stop_chatmix(self, d: NovaProWireless) -> None:
+        self.chatmix.stop(d.uid)
+        if d.uid in self.ss_chatmix:
+            self.ss_chatmix.discard(d.uid)
+            if not d.t.closed:
+                d.set_chatmix(False)      # the dial is a volume knob again
+
+    def _on_ss_event(self, d: NovaProWireless, kind: str, value) -> None:
+        """Pushed by the base station (reader thread: no waiting on the device here)."""
+        if kind == "battery":
+            self._ss_power(d, value)
+        elif kind == "chatmix" and d.uid in self.chatmix.running:
+            # the dial sends many events while it turns: only the latest one matters
+            with self._mix_lock:
+                busy = bool(self._mix_pending)
+                self._mix_pending[d.uid] = value
+            if not busy:
+                threading.Thread(target=self._mix_worker, daemon=True).start()
+
+    def _mix_worker(self) -> None:
+        while True:
+            with self._mix_lock:
+                if not self._mix_pending:
+                    return
+                uid, (game, chat) = next(iter(self._mix_pending.items()))
+            try:
+                self.chatmix.set_mix(uid, game, chat)
+            except Exception as ex:
+                log.warning("ChatMix volume failed: %s", ex)
+            with self._mix_lock:
+                if self._mix_pending.get(uid) == (game, chat):
+                    del self._mix_pending[uid]
+
+    def _ss_power(self, d: NovaProWireless, b, wake: bool = True) -> None:
+        """b: the headset's battery, None while the headset is off (the base stays)."""
+        if b is None:
+            if d.uid not in self.asleep:
+                log.info("%s: headset switched off", d.name)
+            self.asleep.add(d.uid)
+            self.battery.pop(d.uid, None)
+            return
+        self.battery[d.uid] = {"percent": b.percent, "charging": b.charging, "full": b.full,
+                               "spare": b.spare}
+        if d.uid in self.asleep:
+            self.asleep.discard(d.uid)
+            log.info("%s: headset switched on", d.name)
+            if wake:
+                threading.Thread(target=lambda: self.apply_profile(only=d), daemon=True).start()
+
+    def _restore_steelseries(self, d: NovaProWireless) -> None:
+        orig = self.audio_orig.pop(d.uid, {})
+        ops = d.ops()
+        for name, value in orig.items():
+            if name in ops:
+                try:
+                    ops[name][1](value)
+                except SS_ERRORS:
+                    pass
+        try:
+            self._stop_chatmix(d)
+        except SS_ERRORS:
+            pass
+
     # ------------------------------------------------------------ HID++ events
     def _hook_notifications(self, g: GDevice) -> None:
         key = id(g.hid.t)
@@ -506,6 +632,8 @@ class Daemon:
                     F.gkeys_software_control(g.hid, False)
             except HW_ERRORS:
                 pass
+        for d in list(self.ss.devices.values()):
+            self._restore_steelseries(d)
 
     # ------------------------------------------------------------ press-to-select
     @property
@@ -655,6 +783,20 @@ class Daemon:
                 for g in list(self.mgr.devices.values()):
                     if g.incomplete and g.uid not in (set(self.mgr.devices) - before):
                         self._finish_probe(g)
+            self._rescan_steelseries()
+
+    def _rescan_steelseries(self) -> None:
+        new, gone = self.ss.scan()
+        for d in gone:
+            self.chatmix.stop(d.uid)
+            self.ss_chatmix.discard(d.uid)
+            self.battery.pop(d.uid, None)
+            self.asleep.discard(d.uid)
+            self.audio_orig.pop(d.uid, None)
+        for d in new:
+            log.info("device: %s (%s)%s", d.name, d.uid, "" if d.online else ", headset off")
+            self._ss_power(d, d.battery, wake=False)
+            self.apply_profile(only=d)
 
     def _finish_probe(self, g: GDevice) -> None:
         """Ask a half-probed device again; apply the profile if it now offers more."""
@@ -666,6 +808,12 @@ class Daemon:
                 self.apply_profile(only=g)
 
     def _poll_battery(self, only_voltage: bool = False) -> None:
+        if not only_voltage:
+            for d in list(self.ss.devices.values()):
+                try:
+                    self._ss_power(d, d.refresh())
+                except SS_ERRORS:
+                    continue
         for g in list(self.mgr.devices.values()):
             if only_voltage and F.F_BATTERY_VOLTAGE not in g.features:
                 continue
@@ -795,6 +943,14 @@ class Daemon:
                 d["audio"] = dict(d.get("audio") or {"sidetone": False, "auto_off": False})
                 d["audio"]["eq"] = {"bands": BANDS, "min": -DB, "max": DB, "software": True}
             devs.append(d)
+        for ssd in list(self.ss.devices.values()):
+            d = ssd.caps_dict()
+            d["battery"] = self.battery.get(ssd.uid)
+            d["dpi_index"] = 0
+            d["seen_buttons"] = []
+            if ssd.uid in self.asleep:
+                d["asleep"] = True
+            devs.append(d)
         return {"profile": self.profile, "locked": self.cfg.data.get("locked_profile"),
                 "app_detection": self.watcher.backend.name if self.watcher and self.watcher.backend else None,
                 "errors": (self.errors + self.mgr.scan_errors)[-5:],
@@ -907,7 +1063,16 @@ def main() -> None:
             print("  evdev:", g.evdev_paths)
             if g.spy_mapping:   # 0x8110: which HID button each physical button sends (0 = none)
                 print("  button spy mapping:", g.spy_mapping, " not in evdev:", g.spy_only or "-")
-        if not mgr.devices:
+        ss = SteelSeriesManager()
+        for i in ss.candidates():
+            print(f"{i.path}  {i.vid:04x}:{i.pid:04x}  iface={i.interface}  SteelSeries  {i.name}")
+        ss.scan()
+        for d in ss.devices.values():
+            print(json.dumps(d.caps_dict(), indent=2))
+            b = d.battery
+            print("  headset:", "on" if d.online else "off",
+                  f"battery {b.percent} % (spare {b.spare} %){' charging' if b.charging else ''}" if b else "")
+        if not mgr.devices and not ss.devices:
             print("No HID++ devices answered. Check the udev rule / permissions (ls -l /dev/hidraw*).")
         os._exit(0)
     d = Daemon(remap=not args.no_remap)

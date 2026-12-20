@@ -34,6 +34,16 @@ HEADSET = {
                      "software": True}},
 }
 
+ARCTIS = {
+    "uid": "ss-12e0", "name": "Arctis Nova Pro Wireless", "kind": "headset", "vendor": "steelseries",
+    "wireless": True, "features": [], "dpi": None, "report_rates": [], "zones": [],
+    "battery": {"percent": 75, "charging": False, "full": False, "spare": 100},
+    "dpi_index": 0, "gkeys": 0, "button_names": [], "chatmix": {"game": 100, "chat": 64},
+    "audio": {"sidetone": True, "sidetone_steps": 4, "auto_off": True,
+              "auto_off_choices": [0, 1, 5, 10, 15, 30, 60], "anc": True, "chatmix": True,
+              "eq": {"bands": [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000], "min": -10, "max": 10}},
+}
+
 
 class DemoClient:
     def __init__(self):
@@ -51,7 +61,7 @@ class DemoClient:
         self.config["macros"] = {"Quick build": {"mode": "once", "steps": [{"tap": "KEY_Q"}, {"delay": 30},
                                                                             {"tap": "KEY_E"}]}}
         self.status = {"profile": "Desktop", "locked": None, "window": {"class": "kitty", "title": "zsh"},
-                       "devices": [MOUSE, KEYBOARD, HEADSET], "remap": True,
+                       "devices": [MOUSE, KEYBOARD, HEADSET, ARCTIS], "remap": True,
                        "app_detection": "kwin", "errors": []}
 
     press = {"seq": 0, "uid": None, "name": None}

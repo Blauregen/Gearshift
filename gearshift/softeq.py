@@ -111,7 +111,7 @@ def find_sink(dump: list, vid: int, pid: int) -> str | None:
                and ids(o.get("info", {}).get("props", {})) == (vid, pid)}
     for o in dump:
         p = o.get("info", {}).get("props", {}) if o.get("type", "").endswith(":Node") else {}
-        if p.get("media.class") != "Audio/Sink" or str(p.get("node.name", "")).startswith("gearshift_eq_"):
+        if p.get("media.class") != "Audio/Sink" or str(p.get("node.name", "")).startswith("gearshift_"):
             continue
         if p.get("device.id") in devices or ids(p) == (vid, pid):
             return p.get("node.name")

@@ -52,6 +52,9 @@ DEFAULT_DEVICE = {
     "sidetone": None,        # 0..100
     "eq": None,              # dB per band, as many values as the headset has bands
     "auto_off": None,        # minutes, 0 = never
+    "anc": None,             # "off" | "transparency" | "on" (noise cancelling)
+    "transparency": None,    # 1..10, how much of the room you hear in transparency mode
+    "chatmix": None,         # True: the ChatMix dial balances Game and Chat outputs
 }
 
 DEFAULT_CONFIG = {

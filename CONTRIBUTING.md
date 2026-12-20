@@ -39,10 +39,13 @@ gearshiftd -v                          # the real service (stop the installed on
 | `gearshift/remap.py` | button grab, assignments, G-Shift, macros, press-to-select |
 | `gearshift/evdev_lite.py` | minimal evdev/uinput via ioctl (no compiled deps) |
 | `gearshift/softeq.py` | software equalizer for headsets (PipeWire filter-chain) |
+| `gearshift/steelseries.py` | SteelSeries Arctis Nova Pro Wireless: the base station's own protocol (second backend next to HID++) |
+| `gearshift/chatmix.py` | ChatMix: Game and Chat outputs (pw-loopback) balanced by the Nova Pro's dial |
 | `gearshift/appwatch.py` | which app is in front (Hyprland, KWin, running games) |
 | `gearshift/config.py` | profile storage |
 | `gearshift/gui/` | the PySide6 interface |
 | `tests/fake_device.py` | simulated mouse, keyboard, headset, receiver: add your device here |
+| `tests/test_steelseries.py` | simulated Nova Pro base station |
 
 ## Adding support for a feature
 
