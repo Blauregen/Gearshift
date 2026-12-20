@@ -24,7 +24,11 @@ Schema (all keys optional except where noted):
   },
   "macros": {
     "Reload spam": {"mode": "while_held", "steps": [{"tap": "KEY_R"}, {"delay": 40}]}
-  }
+  },
+  "mixer": {"enabled": true, "output": null, "chatmix": 0, "presets": {},
+            "channels": {"chat": {"volume": 80, "preset": "Voice clarity", "eq": [...]},
+                         "game": {"spatial": true}},
+            "apps": {"discord": "chat", "firefox": "media"}}
 }
 """
 from __future__ import annotations
@@ -62,6 +66,18 @@ DEFAULT_CONFIG = {
     "locked_profile": None,
     "profiles": {"Desktop": {"apps": [], "devices": {}}},
     "macros": {},
+    # the mixer (Game, Chat, Media, Aux, Mic) is the same in every profile
+    "mixer": {
+        "enabled": False,
+        "output": None,      # node.name of the output device for every channel; None = the default
+        # "master", "game", "chat", "media", "aux", "mic" -> {"volume": 0..100, "mute": bool,
+        #   "eq": [10 bands {type, freq, gain, q, on}] | None, "preset": name | None,
+        #   "device": node.name | None (= the mixer's output / the default input), "spatial": bool}
+        "channels": {},
+        "chatmix": 0,        # -100 only Game .. 0 both .. 100 only Chat
+        "apps": {},          # app -> output channel it is sent to
+        "presets": {},       # name -> {"kind": "output" | "mic", "bands": [...]}: the user's own
+    },
 }
 
 ACTION_TYPES = [

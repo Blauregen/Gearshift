@@ -36,9 +36,9 @@ QPushButton#railbtn:checked {{ border-left: 3px solid {ACCENT}; background: {PAN
 QPushButton#profile {{ background: transparent; border: none; font-size: 14px; letter-spacing: 1.5px; }}
 QPushButton#profile:hover {{ color: {ACCENT}; }}
 
-QComboBox, QLineEdit, QSpinBox {{ background: {PANEL_2}; border: 1px solid {LINE}; border-radius: 3px;
+QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {{ background: {PANEL_2}; border: 1px solid {LINE}; border-radius: 3px;
                                   padding: 6px 8px; selection-background-color: {ACCENT}; }}
-QComboBox:focus, QLineEdit:focus, QSpinBox:focus {{ border-color: {ACCENT}; }}
+QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{ border-color: {ACCENT}; }}
 QComboBox QAbstractItemView {{ background: {PANEL_2}; border: 1px solid {LINE}; selection-background-color: {ACCENT}; }}
 QListWidget {{ background: transparent; border: none; outline: 0; }}
 QListWidget::item {{ padding: 8px 10px; border-radius: 3px; }}
@@ -50,6 +50,9 @@ QSlider::handle:horizontal {{ background: {TEXT}; width: 14px; height: 14px; mar
 QSlider::groove:vertical {{ width: 4px; background: {LINE}; border-radius: 2px; }}
 QSlider::add-page:vertical {{ background: {LINE}; border-radius: 2px; }}
 QSlider::handle:vertical {{ background: {TEXT}; width: 14px; height: 14px; margin: 0 -5px; border-radius: 7px; }}
+QPushButton:disabled {{ color: {MUTED}; }}
+QPushButton:checked:disabled {{ background: {LINE}; color: {MUTED}; border-color: {MUTED}; }}
+QComboBox:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled {{ color: {MUTED}; }}
 QSlider::handle:disabled {{ background: {MUTED}; }}
 QSlider::sub-page:horizontal:disabled {{ background: {LINE}; }}
 QScrollArea {{ border: none; background: transparent; }}
@@ -62,6 +65,6 @@ QDialog {{ background: {PANEL}; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {LINE}; border-radius: 3px; background: {PANEL_2}; }}
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 QToolTip {{ background: {PANEL_2}; color: {TEXT}; border: 1px solid {LINE}; }}
-QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
 QComboBox::drop-down {{ border: none; width: 24px; }}
 """

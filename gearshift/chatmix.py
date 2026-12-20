@@ -9,6 +9,9 @@ headset was) and pick Chat as the output in Discord, TeamSpeak and the like.
 
 When ChatMix stops (switched off, a profile without it, the service exiting), the outputs
 go away and the headset is the default output again.
+
+With the mixer (mixer.py) on, these outputs aren't used: the dial balances the mixer's own
+Game and Chat channels instead (Daemon._apply_chatmix).
 """
 from __future__ import annotations
 

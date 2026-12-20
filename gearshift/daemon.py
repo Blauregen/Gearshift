@@ -94,6 +94,9 @@ class Daemon:
         self.softeq = SoftEq()
         from .chatmix import ChatMix
         self.chatmix = ChatMix()
+        from .mixer import Mixer
+        self.mixer = Mixer()
+        self._mixer_retry = 0.0
         self.ss = SteelSeriesManager()           # SteelSeries base stations (own protocol)
         self.ss.on_event = self._on_ss_event
         self.ss_chatmix: set[str] = set()        # base stations whose dial we switched to ChatMix
@@ -384,9 +387,20 @@ class Daemon:
 
     def _apply_chatmix(self, d: NovaProWireless, on: bool) -> None:
         """On: the dial reports its position and Gearshift mixes Game and Chat outputs.
-        Without PipeWire it stays off, so the dial never ends up doing nothing."""
+        With the mixer on, those are the mixer's Game and Chat channels; without it, two
+        outputs of their own. Without PipeWire it stays off, so the dial never ends up
+        doing nothing."""
         try:
+            if on and self.mixer.running:
+                self.chatmix.stop(d.uid)
+                if d.uid not in self.ss_chatmix:
+                    d.set_chatmix(True)
+                    self.ss_chatmix.add(d.uid)
+                self.mixer.set_dial(self.cfg.data.get("mixer"), *self._dial(d))
+                return
             if on:
+                if self.mixer.dial is not None:
+                    self.mixer.set_dial(self.cfg.data.get("mixer"), None)
                 if d.uid in self.chatmix.running:
                     return
                 from .softeq import find_sink
@@ -398,20 +412,25 @@ class Daemon:
                 if d.uid not in self.ss_chatmix:
                     d.set_chatmix(True)
                     self.ss_chatmix.add(d.uid)
-                mix = d.mix
-                if mix is None:
-                    try:
-                        mix = d.mix = d.get_mix()
-                    except SS_ERRORS:
-                        mix = (100, 100)
-                self.chatmix.start(d.uid, d.name, target, mix)
+                self.chatmix.start(d.uid, d.name, target, self._dial(d))
             else:
                 self._stop_chatmix(d)
         except SS_ERRORS as ex:
             log.warning("%s: ChatMix failed: %s", d.name, ex)
 
+    @staticmethod
+    def _dial(d: NovaProWireless) -> tuple[int, int]:
+        if d.mix is None:
+            try:
+                d.mix = d.get_mix()
+            except SS_ERRORS:
+                return (100, 100)
+        return d.mix
+
     def _stop_chatmix(self, d: NovaProWireless) -> None:
         self.chatmix.stop(d.uid)
+        if self.mixer.dial is not None and d.uid in self.ss_chatmix:
+            self.mixer.set_dial(self.cfg.data.get("mixer"), None)
         if d.uid in self.ss_chatmix:
             self.ss_chatmix.discard(d.uid)
             if not d.t.closed:
@@ -421,7 +440,7 @@ class Daemon:
         """Pushed by the base station (reader thread: no waiting on the device here)."""
         if kind == "battery":
             self._ss_power(d, value)
-        elif kind == "chatmix" and d.uid in self.chatmix.running:
+        elif kind == "chatmix" and (d.uid in self.chatmix.running or d.uid in self.ss_chatmix):
             # the dial sends many events while it turns: only the latest one matters
             with self._mix_lock:
                 busy = bool(self._mix_pending)
@@ -436,7 +455,10 @@ class Daemon:
                     return
                 uid, (game, chat) = next(iter(self._mix_pending.items()))
             try:
-                self.chatmix.set_mix(uid, game, chat)
+                if self.mixer.dial is not None:
+                    self.mixer.set_dial(self.cfg.data.get("mixer"), game, chat)
+                else:
+                    self.chatmix.set_mix(uid, game, chat)
             except Exception as ex:
                 log.warning("ChatMix volume failed: %s", ex)
             with self._mix_lock:
@@ -472,6 +494,35 @@ class Daemon:
             self._stop_chatmix(d)
         except SS_ERRORS:
             pass
+
+    # ------------------------------------------------------------ mixer
+    def apply_mixer(self) -> None:
+        """Start, change or stop the mixer to match the settings, then hand the ChatMix
+        dial to it (or back to ChatMix's own outputs)."""
+        cfg = self.cfg.data.get("mixer") or {}
+        with self.lock:
+            if cfg.get("enabled"):
+                for uid in list(self.chatmix.running):   # its outputs make way for the mixer's
+                    self.chatmix.stop(uid)
+            try:
+                self.mixer.apply(cfg)
+            except Exception as ex:          # PipeWire tools missing or misbehaving
+                log.warning("mixer failed: %s", ex)
+            for d in list(self.ss.devices.values()):
+                self._apply_chatmix(d, bool(self.cfg.device_settings(self.profile, d.uid).get("chatmix")))
+
+    def _mixer_tick(self) -> None:
+        """Every 2 s: send newly started apps to their channel; bring the mixer back if
+        PipeWire restarted under it."""
+        cfg = self.cfg.data.get("mixer") or {}
+        if not cfg.get("enabled") or not self.mixer.available:
+            return
+        if self.mixer.running:
+            self.mixer.route(cfg.get("apps") or {})
+        elif time.monotonic() > self._mixer_retry:
+            self._mixer_retry = time.monotonic() + 10
+            log.info("mixer isn't running: starting it again")
+            self.apply_mixer()
 
     # ------------------------------------------------------------ HID++ events
     def _hook_notifications(self, g: GDevice) -> None:
@@ -634,6 +685,10 @@ class Daemon:
                 pass
         for d in list(self.ss.devices.values()):
             self._restore_steelseries(d)
+        try:
+            self.mixer.stop()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ press-to-select
     @property
@@ -916,6 +971,8 @@ class Daemon:
                 if n % 3 == 0:
                     # receivers announce link changes themselves; the 30 s slot scan is a safety net
                     self.rescan(force=(n % 30 == 0))
+                if n % 2 == 0:
+                    self._mixer_tick()
                 if n % 36 == 0:
                     self._poll_battery()
                 elif n % 6 == 0:            # these may not say when the cable goes in
@@ -964,7 +1021,10 @@ class Daemon:
         if cmd == "get_config":
             return self.cfg.data
         if cmd == "set_config":
+            old_mixer = self.cfg.data.get("mixer")
             self.cfg.replace(a["config"])
+            if self.cfg.data.get("mixer") != old_mixer:
+                self.apply_mixer()
             self.apply_profile(self.cfg.profile_for(*self.window))
             return {"ok": True}
         if cmd == "list_windows":
@@ -997,6 +1057,8 @@ class Daemon:
             return {"ok": True}
         if cmd == "poll_button":
             return self.poll_button()
+        if cmd == "mixer_status":
+            return self.mixer.status(self.cfg.data.get("mixer") or {})
         if cmd == "rescan":
             self.rescan(force=True)
             return {"ok": True}
@@ -1096,6 +1158,7 @@ def main() -> None:
         except Exception as ex:
             d.report_error(what, ex)
 
+    guarded("mixer", d.apply_mixer)          # first, so ChatMix finds it running
     guarded("device scan", lambda: d.rescan(force=True))
     guarded("battery", d._poll_battery)
     try:

@@ -1175,6 +1175,7 @@ class AudioView(QWidget):
         self.mix_note = label(
             "Gearshift adds two outputs, Game and Chat, that play into the headset, and the dial balances them.\n"
             "Game becomes your default output; pick Chat as the output in Discord or TeamSpeak.\n"
+            "With the Mixer on, the dial balances its Game and Chat channels instead.\n"
             "Needs PipeWire. When this is off, the dial is a volume knob.", "muted")
         ml.addWidget(label("CHATMIX", "h2"))
         ml.addWidget(hbox(self.mix_on, self.mix_now, "stretch"))

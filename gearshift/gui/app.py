@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMainWindow, Q
                                QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import pictures
+from .mixer import MixerPage
 from .pages import DevicePage, HomePage, ProfilesPage, label
 from .store import Store
 from .theme import QSS
@@ -65,7 +66,12 @@ class MainWindow(QMainWindow):
         a.toggled.connect(self.set_pictures)
         menu.addAction(a); self.pictures_action = a
         gear.clicked.connect(lambda: menu.exec(gear.mapToGlobal(gear.rect().bottomLeft())))
-        t.addWidget(logo); t.addWidget(brand); t.addStretch(1); t.addWidget(mid); t.addStretch(1); t.addWidget(gear)
+        self.mixer_btn = QPushButton("  MIXER"); self.mixer_btn.setObjectName("flat"); self.mixer_btn.setCheckable(True)
+        self.mixer_btn.setIcon(icon("audio", size=22)); self.mixer_btn.setIconSize(QSize(22, 22))
+        self.mixer_btn.setToolTip("Game, Chat, Media, Aux and Mic channels for any headset")
+        self.mixer_btn.clicked.connect(self.go_mixer)
+        t.addWidget(logo); t.addWidget(brand); t.addStretch(1); t.addWidget(mid); t.addStretch(1)
+        t.addWidget(self.mixer_btn); t.addWidget(gear)
         v.addWidget(top)
 
         self.banner = QLabel("Can't reach the Gearshift service. See why with:  systemctl --user status gearshiftd   "
@@ -94,8 +100,11 @@ class MainWindow(QMainWindow):
         self._upd_timer.start()
         self.stack = QStackedWidget(); v.addWidget(self.stack, 1)
         self.home = HomePage(self.store); self.device = DevicePage(self.store); self.profiles = ProfilesPage(self.store)
-        for w in (self.home, self.device, self.profiles):
+        self.mixer = MixerPage(self.store)
+        for w in (self.home, self.device, self.profiles, self.mixer):
             self.stack.addWidget(w)
+        self.stack.currentChanged.connect(
+            lambda _i: self.mixer_btn.setChecked(self.stack.currentWidget() is self.mixer))
         self.home.open_device.connect(self.open_device)
         self.device.back.connect(self.go_home)
         self.profiles.back.connect(self.back_from_profiles)
@@ -251,6 +260,13 @@ class MainWindow(QMainWindow):
 
     def go_home(self):
         self.stack.setCurrentWidget(self.home)
+
+    def go_mixer(self):
+        if self.stack.currentWidget() is self.mixer:
+            self.go_home()
+        else:
+            self.stack.setCurrentWidget(self.mixer)
+        self.mixer_btn.setChecked(self.stack.currentWidget() is self.mixer)
 
     def go_profiles(self):
         self._return_to = self.stack.currentWidget()

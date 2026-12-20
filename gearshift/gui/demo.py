@@ -60,6 +60,17 @@ class DemoClient:
         self.config["profiles"]["Blender"] = {"apps": ["blender"], "devices": {}}
         self.config["macros"] = {"Quick build": {"mode": "once", "steps": [{"tap": "KEY_Q"}, {"delay": 30},
                                                                             {"tap": "KEY_E"}]}}
+        from ..mixer import PRESETS
+        voice = copy.deepcopy(PRESETS["output"]["Voice clarity"])
+        self.config["mixer"].update({
+            "enabled": True, "chatmix": 0,
+            "channels": {"chat": {"volume": 80, "preset": "Voice clarity", "eq": voice},
+                         "game": {"preset": "Footsteps", "eq": copy.deepcopy(PRESETS["output"]["Footsteps"]),
+                                  "spatial": {"on": True, "mode": "headphone", "immersion": 30, "distance": 20}},
+                         "media": {"volume": 55, "device": "alsa_output.pci-0000_0c_00.4.analog-stereo"},
+                         "aux": {"volume": 70, "mute": True},
+                         "mic": {"preset": "Clear voice", "eq": copy.deepcopy(PRESETS["mic"]["Clear voice"])}},
+            "apps": {"discord": "chat", "firefox": "media", "spotify": "media", "obs": "aux"}})
         self.status = {"profile": "Desktop", "locked": None, "window": {"class": "kitty", "title": "zsh"},
                        "devices": [MOUSE, KEYBOARD, HEADSET, ARCTIS], "remap": True,
                        "app_detection": "kwin", "errors": []}
@@ -83,6 +94,8 @@ class DemoClient:
             return {"windows": [{"class": "kitty", "title": "zsh"},
                                 {"class": "cs2", "title": "Counter-Strike 2"},
                                 {"class": "firefox", "title": "Mozilla Firefox"}]}
+        if cmd == "mixer_status":
+            return self.mixer_status()
         if cmd == "poll_button":
             return self.press
         if cmd == "record_start":
@@ -94,3 +107,30 @@ class DemoClient:
                     d["seen_buttons"] = []
             return {"ok": True}
         return {"ok": True}
+
+    STREAMS = [("cs2", "Counter-Strike 2", ""), ("discord", "Discord", "Voice"),
+               ("firefox", "Firefox", "YouTube"), ("spotify", "Spotify", "Spotify")]
+
+    def mixer_status(self):
+        m = self.config.get("mixer") or {}
+        on = bool(m.get("enabled"))
+        streams = [{"id": 100 + i, "app": app, "label": label, "media": media,
+                    "channel": (m.get("apps") or {}).get(app, "game"), "device": None}
+                   for i, (app, label, media) in enumerate(self.STREAMS)] if on else []
+        if on:
+            streams.append({"id": 120, "app": "steam", "label": "Steam", "media": "", "channel": None,
+                            "device": "G733 Gaming Headset"})
+        g733, speakers = "alsa_output.usb-Logitech_G733", "alsa_output.pci-0000_0c_00.4.analog-stereo"
+        devs = {}
+        if on:
+            for ch in ("game", "chat", "media", "aux", "mic"):
+                c = (m.get("channels") or {}).get(ch) or {}
+                devs[ch] = c.get("device") or (m.get("output") if ch != "mic" else None) or \
+                    ("alsa_input.usb-Logitech_G733" if ch == "mic" else g733)
+        return {"available": True, "running": on, "devices": devs,
+                "outputs": [{"name": g733, "description": "G733 Gaming Headset"},
+                            {"name": "gearshift_eq_sn_0ab57330", "description": "G733 (Gearshift EQ)"},
+                            {"name": speakers, "description": "Speakers"}],
+                "inputs": [{"name": "alsa_input.usb-Logitech_G733", "description": "G733 Gaming Headset Mono"},
+                           {"name": "alsa_input.pci-0000_0c_00.4.analog-stereo", "description": "Line In"}],
+                "streams": streams, "dial": None}

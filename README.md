@@ -49,8 +49,18 @@ Also supports the **SteelSeries Arctis Nova Pro Wireless** headset (see below).
   transparency (with its level), the base station's 10-band equalizer, auto power-off, and the
   **ChatMix dial**: Gearshift adds two outputs, *Game* and *Chat*, that play into the headset,
   and the dial balances them (needs PipeWire). Like on Logitech headsets, each setting starts at
-  *Headset default* and Gearshift changes nothing you haven't set. New and not tested on real
-  hardware yet.
+  *Headset default* and Gearshift changes nothing you haven't set. With the mixer on, the dial
+  balances the mixer's Game and Chat channels instead.
+- **Mixer** (any headset or speakers, needs PipeWire): *Game*, *Chat*, *Media* and *Aux* outputs
+  and a *Mic* input, plus a *Master* volume. Each channel has its own output (or input) device,
+  volume, mute and equalizer preset, and a *ChatMix* slider balances Game against Chat. Drag an
+  app from one channel to another and Gearshift remembers it: the next time the app plays, it
+  goes to the same channel. Apps you haven't sorted play in Game. Each channel also has its own
+  tab with a 10-band **parametric equalizer** (drag the points on the curve; peak, shelf, low/high
+  pass and notch bands) and presets you can save. Game and Media also get **spatial audio**:
+  the channel becomes a 7.1 output that is mixed down in *headphone* or *speaker* mode, tuned
+  between *Performance* and *Immersion* (room reflections) and by distance, and you can drag the
+  virtual speakers around your head. Open it with **MIXER** at the top of the window.
 - Works on **Wayland and X11**: buttons are remapped below the compositor (evdev/uinput).
 - **Tray icon:** closing the window keeps Gearshift in the tray, where you can open or quit
   it (turn this off in the gear menu). `gearshift --hidden` starts straight into the tray.
@@ -60,6 +70,10 @@ Also supports the **SteelSeries Arctis Nova Pro Wireless** headset (see below).
 | ![](docs/sensitivity.png) | ![](docs/assignments.png) |
 | **Lighting** | **Games & applications** |
 | ![](docs/lighting.png) | ![](docs/profiles.png) |
+
+| **Mixer** | **Channel tab** |
+|---|---|
+| ![](docs/mixer.png) | ![](docs/mixer-eq.png) |
 
 ## Tested devices
 
@@ -143,6 +157,18 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
   `pw-loopback` processes provide the Game and Chat outputs; switching ChatMix off (or
   stopping the service) makes the dial a volume knob again and makes the headset the default
   output again.
+- The mixer runs one small PipeWire process per channel: a filter-chain (PipeWire's own
+  filters, nothing extra to install) that plays into the channel's device (*Same as Master* /
+  *Default output* = your default output from before). Gearshift computes the equalizer's filter
+  coefficients itself, so every EQ change is live. Spatial audio is a simple head model, not an HRTF:
+  the far ear hears each speaker a little later and only its low end, rear speakers lose some
+  treble, and a timbre filter keeps stereo music as bright as without it. Immersion and Distance
+  add a few quiet early reflections (at most 9 dB below the direct sound). Tuning it is live; switching it on
+  or off or changing a channel's device restarts only that channel. While the mixer
+  runs, Game is the default output and Mic (Gearshift) the default input; apps are sent to
+  their channel the way pavucontrol moves them (the `target.object` metadata, so it needs
+  WirePlumber or another session manager). An app moved somewhere else by hand is left there.
+  Switching the mixer off or stopping the service brings the old default output and input back.
 - After an update the service restarts itself with the new code within about 20 seconds
   (`install.sh` restarts it right away). A window left in the tray offers a restart.
 - Mouse buttons the firmware doesn't send to Linux in host mode are found by reading the
