@@ -293,7 +293,9 @@ class DeviceArt(QWidget):
                 self.clicked.emit(h)
 
     def mouseReleaseEvent(self, ev):
-        if self._band and ev.button() == Qt.LeftButton:
+        if not self.selectable:
+            super().mouseReleaseEvent(ev)        # passes it on: the home page's card opens on it
+        elif self._band and ev.button() == Qt.LeftButton:
             self._band, self._band_rect = None, QRectF()
             self.update()
             self.selection_changed.emit()

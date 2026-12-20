@@ -86,3 +86,15 @@ def test_group_buttons_and_other_devices(view):
     assert not groups["NUMPAD"].isVisible()                 # a TKL has none
     view.page.open("c547:01"); view.page.show_view("light")  # a mouse: nothing to pick
     assert view.art.selection == set() and not view.keys_bar.isVisible() and view.base_box.isVisible()
+
+
+def test_click_on_a_home_card_drawing_opens_the_device():
+    from gearshift.gui.pages import DeviceCard
+    from gearshift.gui.demo import KEYBOARD
+    qa = QApplication.instance() or QApplication([])
+    card = DeviceCard(KEYBOARD, {}); card.show(); qa.processEvents()
+    opened = []; card.clicked.connect(opened.append)
+    # through the window, so the event travels from the drawing up to the card like a real click
+    QTest.mouseClick(card.windowHandle(), Qt.LeftButton, Qt.NoModifier, card.art.geometry().center())
+    card.close()
+    assert opened == [UID]
