@@ -26,8 +26,9 @@ app with a G Hub-style interface.
   other keyboards still reach the desktop. For those, switch on CTRL/SHIFT/ALT/SUPER under
   the field and press only the key: Super+L is recorded without the screen locking.
   Press ● RECORD to start and ■ STOP to finish (Esc, Enter and Tab are recorded too).
-- **Lighting:** fixed, breathing, colour cycle, pulse and ripple, per zone. Per-key keyboards
-  are painted key by key. *Device default* leaves the device's own lighting alone.
+- **Lighting:** fixed, breathing, colour cycle, pulse and ripple, per zone. On per-key
+  keyboards, click, Ctrl+click or drag over keys on the Lighting page to give them their own
+  color, over a *Fixed* or *Off* background. *Device default* leaves the device's own lighting alone.
 - **Device illustrations** lit live with your lighting (breathing, cycle and ripple animate),
   with a full ISO/ANSI keyboard layout in your language. In Assignments, click a key or button
   on the drawing to select it.
