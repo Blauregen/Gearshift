@@ -115,6 +115,15 @@ def unit_id(dev: HidppDevice) -> str | None:
     return uid.hex() if any(uid) and uid != b"\xff\xff\xff\xff" else None
 
 
+def model_ids(dev: HidppDevice) -> tuple[list[str], int]:
+    """The model's product ids, one per way to connect it, and which colour variant it is."""
+    if not dev.has(F_FW_INFO):
+        return [], 0
+    r = dev.call(F_FW_INFO, 0)
+    ids = [r[i:i + 2].hex() for i in (7, 9, 11)]
+    return [i for i in ids if i not in ("0000", "ffff")], r[13]
+
+
 def get_onboard_mode(dev: HidppDevice) -> int | None:
     if not dev.has(F_ONBOARD_PROFILES):
         return None
@@ -347,6 +356,15 @@ def _perkey_names() -> dict[int, str]:
 
 PERKEY_NAMES = _perkey_names()
 PERKEY_LOGO = 210
+# PRO X TKL and PRO X RAPID number the keys above the number row differently
+_PRO_TOP_KEYS = {150: "KEY_KBDILLUMTOGGLE", 152: "KEY_PLAYPAUSE", 153: "KEY_MUTE", 154: "KEY_NEXTSONG",
+                 155: "KEY_PREVIOUSSONG"}
+
+
+def perkey_names(ids: list[int]) -> dict[int, str]:
+    """Names of the key ids one device has."""
+    names = {**PERKEY_NAMES, **_PRO_TOP_KEYS} if {152, 154} <= set(ids) else PERKEY_NAMES
+    return {i: names[i] for i in ids if i in names}
 
 
 def perkey_paint(dev: HidppDevice, colors: dict[int, tuple[int, int, int]]) -> None:

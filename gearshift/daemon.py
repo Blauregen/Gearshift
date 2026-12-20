@@ -256,7 +256,7 @@ class Daemon:
         if base:        # after the zones, so that a zone effect can't cover the keys
             fill = _hex_color(base.get("color")) if base["effect"] == "fixed" else (0, 0, 0)
             own_logo = any(z.location == "logo" and str(z.index) in lighting for z in g.zones)
-            names = F.PERKEY_NAMES
+            names = F.perkey_names(g.perkey)
             colors = {i: _hex_color(painted[names[i]]) if names.get(i) in painted else fill
                       for i in g.perkey if not (own_logo and i == F.PERKEY_LOGO)}
             try:
