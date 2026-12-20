@@ -62,7 +62,8 @@ class Daemon:
         self.dpi_index: dict[str, int] = {}
         self.dpi_shift_on: dict[str, bool] = {}
         self.battery: dict[str, dict] = {}
-        self.charge_lift: dict[str, tuple] = {}  # uid -> (mV the charger adds, mV at plug-in)
+        self.charge_start: dict[str, tuple] = {}  # uid -> (monotonic time, % at plug-in or None)
+        self.unplugged: dict[str, tuple] = {}     # uid -> (monotonic time, % estimated then)
         self.gkey_state: dict[str, int] = {}
         self.mbank: dict[str, int] = {}                    # active M-key bank per keyboard (1 = M1)
         self.gkey_held: dict[tuple[str, int], str] = {}    # G-key bit -> name it was pressed under
@@ -663,8 +664,10 @@ class Daemon:
                 log.info("%s: probe completed%s", g.name, " (still incomplete)" if g.incomplete else "")
                 self.apply_profile(only=g)
 
-    def _poll_battery(self) -> None:
+    def _poll_battery(self, only_voltage: bool = False) -> None:
         for g in list(self.mgr.devices.values()):
+            if only_voltage and F.F_BATTERY_VOLTAGE not in g.features:
+                continue
             try:
                 b = F.battery(g.hid)
             except HidppError:
@@ -678,42 +681,44 @@ class Daemon:
             elif b:
                 self._set_battery(g, b)
 
-    # While charging, the voltage a mouse reports is lifted by the charger (current x internal
-    # resistance), so a level read straight from it jumps from 20 % to ~90 % on plugging in.
-    # When the cable goes in we take that lift as the jump from the last level on battery.
-    # The lift fades as the cell nears the charger's end voltage (the current drops), so it
-    # is scaled down linearly to nothing at CHARGE_END_MV.
-    CHARGE_LIFT_GUESS = 120     # mV, when the mouse was already on the cable at start
-    CHARGE_LIFT_MAX = 400
-    CHARGE_END_MV = 4200
+    # Mice that only tell their voltage (0x1001, e.g. G502 LIGHTSPEED): on the cable the
+    # charger holds the voltage at ~4.2 V within a minute, whatever the charge, and for some
+    # minutes after unplugging it reads too high too. So while charging, the level is the
+    # one from before plugging in plus CHARGE_RATE per minute, and after unplugging that
+    # estimate stays the ceiling until the voltage has settled.
+    CHARGE_RATE = 0.8           # % per minute: empty to full in a bit over two hours
+    SETTLE_S = 600              # seconds the voltage needs after unplugging
 
     def _set_battery(self, g: GDevice, b) -> None:
-        """Store a battery reading, from a poll or from the device's own event. Levels worked
-        out from the voltage only go down on battery and only go up while charging, so the
-        noise in the voltage doesn't make them flicker."""
+        """Store a battery reading, from a poll or from the device's own event."""
         old = self.battery.get(g.uid)
+        now = time.monotonic()
         pct = b.percent
-        if b.from_voltage and b.charging and b.mv is not None:
-            if old and old["charging"] and g.uid in self.charge_lift:
-                lift, start = self.charge_lift[g.uid]
-            else:
-                if old and not old["charging"] and old["percent"] is not None:
-                    lift = b.mv - F.percent_to_voltage(old["percent"])
+        if b.from_voltage and b.charging:
+            self.unplugged.pop(g.uid, None)
+            if g.uid not in self.charge_start:
+                known = old and not old["charging"] and old["percent"] is not None
+                self.charge_start[g.uid] = (now, old["percent"] if known else None)
+            t0, start = self.charge_start[g.uid]
+            pct = None if start is None else min(99, int(start + (now - t0) / 60 * self.CHARGE_RATE))
+        elif b.from_voltage:
+            if g.uid in self.charge_start:              # just unplugged, or just full
+                t0, start = self.charge_start.pop(g.uid)
+                est = 100 if (b.full or (old and old["full"])) else (old or {}).get("percent")
+                self.unplugged[g.uid] = (now, est)
+            if b.full:
+                self.unplugged[g.uid] = (now, 100)
+            elif g.uid in self.unplugged:
+                since, est = self.unplugged[g.uid]
+                if now - since < self.SETTLE_S:
+                    if est is not None:
+                        pct = min(pct, est)
                 else:
-                    lift = self.CHARGE_LIFT_GUESS
-                lift, start = max(0, min(lift, self.CHARGE_LIFT_MAX)), b.mv
-                self.charge_lift[g.uid] = (lift, start)
-            left = max(0, self.CHARGE_END_MV - b.mv) / max(1, self.CHARGE_END_MV - start)
-            pct = min(F._voltage_to_percent(round(b.mv - lift * min(1, left))), 99)  # 100: when full
-            if old and old["percent"] is not None and not old["full"] and old["charging"]:
-                pct = max(pct, old["percent"])
-        else:
-            self.charge_lift.pop(g.uid, None)
-            if b.from_voltage and not b.full and old and not old["charging"] and not old["full"] \
-                    and old["percent"] is not None:
-                pct = min(pct, old["percent"])
+                    del self.unplugged[g.uid]           # settled: the voltage is right again
+            elif old and not old["charging"] and not old["full"] and old["percent"] is not None:
+                pct = min(pct, old["percent"])          # noise: on battery it only goes down
         new = {"percent": pct, "charging": b.charging, "full": b.full}
-        if b.from_voltage and new != old:      # one line per change: enough to tune the curve
+        if b.from_voltage and new != old:      # one line per change: enough to tune the numbers
             log.info("%s: battery %s %% at %s mV%s", g.name, pct, b.mv,
                      " (full)" if b.full else " (charging)" if b.charging else "")
         self.battery[g.uid] = new
@@ -741,6 +746,8 @@ class Daemon:
                     self.rescan(force=(n % 30 == 0))
                 if n % 36 == 0:
                     self._poll_battery()
+                elif n % 6 == 0:            # these may not say when the cable goes in
+                    self._poll_battery(only_voltage=True)
             except Exception as ex:
                 self.report_error("housekeeping", ex)
             n += 1

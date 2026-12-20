@@ -78,14 +78,6 @@ def _voltage_to_percent(mv: int) -> int:
     return 0
 
 
-def percent_to_voltage(pct: float) -> int:
-    """The resting voltage that reads as pct (the curve backwards)."""
-    for (v_hi, p_hi), (v_lo, p_lo) in zip(_VOLTAGE_CURVE, _VOLTAGE_CURVE[1:]):
-        if pct >= p_lo:
-            return round(v_lo + (v_hi - v_lo) * (min(pct, p_hi) - p_lo) / (p_hi - p_lo))
-    return _VOLTAGE_CURVE[-1][0]
-
-
 def unified_battery(r: bytes) -> Battery:
     """0x1004 fn 1 answer or event: [state of charge %, level flags, charging status, ...].
     Charging status 1 = charging, 2 = charging slowly, 3 = full."""
